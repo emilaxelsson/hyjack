@@ -163,6 +163,13 @@ Navigation:
   * `Ctrl+Ins` – Insert a new pattern using the song's pattern defaults
   * `z`/`x`/`c`/`v` – Switch focus to editor's octave/velocity/step/instrument setting
 
+Loop regions:
+
+  * `Ctrl+L` – Set the loop region to the current pattern, or extend the loop region downwards if the current pattern is already part of the region.
+  * `Ctrl+Shift+L` – Clear the loop region
+
+Moving focus to the sequence panel clears the loop region.
+
 ### Sequence panel
 
   * `Up`/`Down` – Navigate to previous/next pattern title

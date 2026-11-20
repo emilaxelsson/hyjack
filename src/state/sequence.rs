@@ -186,6 +186,29 @@ impl Sequence {
     let last_pattern_index = self.titles.len().saturating_sub(1);
     self.end_of_song = self.end_of_song.min(last_pattern_index);
   }
+
+  pub fn clear_loop_region(&mut self) {
+    self.loop_region = None;
+  }
+
+  pub fn extend_loop_region(&mut self) {
+    match self.loop_region {
+      Some((start, end)) => {
+        if self.focus_index < start || self.focus_index > end {
+          if self.focus_index <= self.end_of_song {
+            self.loop_region = Some((self.focus_index, self.focus_index));
+          }
+        } else if end < self.end_of_song {
+          self.loop_region = Some((start, end + 1));
+        }
+      }
+      None => {
+        if self.focus_index <= self.end_of_song {
+          self.loop_region = Some((self.focus_index, self.focus_index));
+        }
+      }
+    }
+  }
 }
 
 #[cfg(test)]

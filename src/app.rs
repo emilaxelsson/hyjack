@@ -318,6 +318,7 @@ fn handle_edit_pattern_event(
       handled = true;
     }
     KeyCode::F(3) => {
+      state.sequence.clear_loop_region();
       new_mode = Some(UIMode::EditSequence);
       handled = true;
     }
@@ -361,6 +362,14 @@ fn handle_edit_pattern_event(
     }
     KeyCode::Char('v') => {
       new_mode = Some(UIMode::EditSetting(EditorSettingFocus::Instrument));
+      handled = true;
+    }
+    KeyCode::Char('l') if key.modifiers == KeyModifiers::CONTROL => {
+      state.sequence.extend_loop_region();
+      handled = true;
+    }
+    KeyCode::Char('l') if key.modifiers == (KeyModifiers::CONTROL | KeyModifiers::SHIFT) => {
+      state.sequence.clear_loop_region();
       handled = true;
     }
     KeyCode::Char(ch)
