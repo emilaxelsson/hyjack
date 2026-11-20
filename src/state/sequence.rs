@@ -179,6 +179,11 @@ impl Sequence {
 
     None
   }
+
+  pub fn cap_end_of_song(&mut self) {
+    let last_pattern_index = self.titles.len().saturating_sub(1);
+    self.end_of_song = self.end_of_song.min(last_pattern_index);
+  }
 }
 
 #[cfg(test)]
@@ -551,6 +556,34 @@ mod tests {
       let _ = sequence.soft_remove_focused_title();
 
       prop_assert_eq!(sequence.titles, before.titles);
+    }
+
+    #[test]
+    fn cap_end_of_song_doesnt_cap_when_not_needed(
+      mut sequence in sequence_strategy(20)
+    ) {
+      let original_end = sequence.end_of_song;
+
+      // Check that `sequence_strategy` generates a valid sequence
+      prop_assert!(original_end < sequence.titles.len());
+
+      sequence.cap_end_of_song();
+
+      prop_assert_eq!(sequence.end_of_song, original_end);
+    }
+
+    #[test]
+    fn cap_end_of_song_caps_correctly(
+      mut sequence in sequence_strategy(20),
+      move_end_of_song in 0_usize..20
+    ) {
+      let new_end = sequence.titles.len() + move_end_of_song;
+      sequence.end_of_song = new_end;
+
+      sequence.cap_end_of_song();
+
+      prop_assert_eq!(sequence.end_of_song + 1, sequence.titles.len());
+      prop_assert_ne!(sequence.end_of_song, new_end);
     }
   }
 }

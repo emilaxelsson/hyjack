@@ -94,6 +94,10 @@ impl AppState {
   pub fn load_from_file(path: &Path) -> Result<Self> {
     let json = std::fs::read_to_string(path)?;
     let mut state: Self = serde_json::from_str(&json)?;
+
+    // Protect against mistakes from manual edits
+    state.sequence.cap_end_of_song();
+
     for pattern in &state.patterns {
       anyhow::ensure!(
         pattern.tracks.len() <= state.track_titles.len(),
