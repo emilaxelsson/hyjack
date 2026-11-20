@@ -170,10 +170,20 @@ impl Player {
     midi.send(&[MIDI_NOTE_ON | MIDI_CHANNEL, pitch, note.midi_velocity()])
   }
 
+  /// Start at the editor position, or at the beginning if the focus is in the pool.
   pub fn start(&mut self, song: &AppState, midi: &mut dyn MidiSink, now: Instant) -> Result<()> {
     if self.playback.is_some() {
       bail!("Player is already running");
     }
+
+    let sequence_index = song.sequence.focus_index;
+    if sequence_index <= song.sequence.end_of_song {
+      self.state.sequence_index = sequence_index;
+      self.state.row_index = song.focus.row_index;
+    } else {
+      self.state.restart();
+    }
+
     self.playback = Some(Playback::start(song, &mut self.state, midi, now)?);
     Ok(())
   }
@@ -961,10 +971,10 @@ mod tests {
     state.patterns.push(short_pattern);
     state.sequence.titles.push("Short".to_owned());
     state.sequence.end_of_song = 1;
+    state.sequence.focus_index = 1;
+    state.focus.row_index = 19;
     let now = Instant::now();
     let mut player = Player::default();
-    player.state_mut().sequence_index = 1;
-    player.state_mut().row_index = 19;
     let mut midi = RecordingMidiSink(Vec::new());
     player.start(&state, &mut midi, now).unwrap();
     assert!(midi.0.is_empty());
@@ -1005,9 +1015,9 @@ mod tests {
         ],
       },
     ];
+    state.focus.row_index = 1;
     let now = Instant::now();
     let mut player = Player::default();
-    player.state_mut().row_index = 1;
     let mut midi = RecordingMidiSink(Vec::new());
     player.start(&state, &mut midi, now).unwrap();
     assert_eq!(
@@ -1100,10 +1110,10 @@ mod tests {
     state.patterns.push(long_pattern);
     state.sequence.titles.push("Long".to_owned());
     state.sequence.end_of_song = 1;
+    state.focus.row_index = 19;
 
     let now = Instant::now();
     let mut player = Player::default();
-    player.state_mut().row_index = 19;
     let mut midi = RecordingMidiSink(Vec::new());
     player.start(&state, &mut midi, now).unwrap();
     assert_eq!(
@@ -1310,11 +1320,88 @@ mod tests {
   }
 
   #[test]
+  fn player_starts_at_editor_position_or_song_start_from_pool() {
+    let mut state = minimal_song();
+    state.patterns[0].num_rows = std::num::NonZero::new(2).unwrap();
+    state.patterns[0].tracks.push(Track {
+      notes: vec![
+        Some(pitched_note(0, 1, None)),
+        Some(pitched_note(1, 1, None)),
+      ],
+    });
+    let mut last_pattern = state.patterns[0].clone();
+    last_pattern.title = "Last".to_owned();
+    last_pattern.tracks[0].notes[1] = Some(pitched_note(4, 2, None));
+    state.patterns.push(last_pattern);
+    state.sequence.titles.push("Last".to_owned());
+    state.sequence.titles.push("Pattern".to_owned());
+    state.sequence.end_of_song = 1;
+    state.focus.row_index = 1;
+
+    // The second row of each song pattern and the first row have distinct notes.
+    // Reusing the player checks that each start replaces the previous position.
+    let mut player = Player::default();
+    for (focus_index, expected_position, instrument, pitch) in
+      [(0, (0, 1), 1, 37), (1, (1, 1), 2, 40), (2, (0, 0), 1, 36)]
+    {
+      state.sequence.focus_index = focus_index;
+      let mut midi = RecordingMidiSink(Vec::new());
+      let now = Instant::now();
+      player.start(&state, &mut midi, now).unwrap();
+      assert_eq!(
+        (player.state().sequence_index, player.state().row_index),
+        expected_position
+      );
+      assert_eq!(
+        midi.0,
+        vec![
+          vec![MIDI_PROGRAM_CHANGE, instrument],
+          vec![MIDI_NOTE_ON, pitch, 64]
+        ]
+      );
+      // At the default 120 BPM and four rows per beat, a row lasts 125 ms.
+      assert_eq!(
+        player.next_deadline(),
+        Some(now + Duration::from_millis(125))
+      );
+      player.stop();
+    }
+  }
+
+  #[test]
+  fn starting_an_active_player_preserves_position_and_schedule() {
+    let mut state = minimal_song();
+    state.patterns[0].num_rows = std::num::NonZero::new(2).unwrap();
+    state.patterns[0].tracks.push(Track {
+      notes: vec![Some(pitched_note(0, 1, Some(90)))],
+    });
+    let now = Instant::now();
+    let mut player = Player::default();
+    let mut midi = RecordingMidiSink(Vec::new());
+    player.start(&state, &mut midi, now).unwrap();
+    let deadline = player.next_deadline();
+    state.focus.row_index = 1;
+
+    // The first note is delayed, so it remains pending when the second start fails.
+    assert!(player.start(&state, &mut midi, now).is_err());
+    assert_eq!(
+      (player.state().sequence_index, player.state().row_index),
+      (0, 0)
+    );
+    assert_eq!(player.next_deadline(), deadline);
+    assert!(midi.0.is_empty());
+    player.tick(&state, &mut midi, deadline.unwrap()).unwrap();
+    assert_eq!(
+      midi.0,
+      vec![vec![MIDI_PROGRAM_CHANGE, 1], vec![MIDI_NOTE_ON, 36, 64]]
+    );
+  }
+
+  #[test]
   fn player_start_and_stop_manage_the_active_playback() {
     let state: AppState = serde_json::from_str(include_str!("../tests/test.json")).unwrap();
     let mut midi = RecordingMidiSink(Vec::new());
     let mut player = Player::default();
-    player.state_mut().sequence_index = 1;
 
     assert!(player.next_deadline().is_none());
     player.start(&state, &mut midi, Instant::now()).unwrap();

@@ -549,9 +549,9 @@ mod tests {
   fn assert_playback_follows_jump(key: KeyCode) {
     // Start on the middle pattern's second row so the old schedule would play its successor.
     let mut state = navigation_song();
+    state.sequence.focus_index = 2;
+    state.focus.row_index = 1;
     let mut player = Player::default();
-    player.state_mut().sequence_index = 2;
-    player.state_mut().row_index = 1;
     let mut midi = RecordingMidiSink(Vec::new());
     let start = Instant::now();
     player.start(&state, &mut midi, start).unwrap();
@@ -643,8 +643,8 @@ mod tests {
   #[test]
   fn page_up_restarts_first_pattern_and_rebases_playback() {
     let mut state = navigation_song();
+    state.focus.row_index = 1;
     let mut player = Player::default();
-    player.state_mut().row_index = 1;
     let mut midi = RecordingMidiSink(Vec::new());
     let start = Instant::now();
     player.start(&state, &mut midi, start).unwrap();
@@ -688,8 +688,8 @@ mod tests {
   #[test]
   fn successive_jumps_play_each_note_once_across_song_loop() {
     let mut state = navigation_song();
+    state.sequence.focus_index = 3;
     let mut player = Player::default();
-    player.state_mut().sequence_index = 3;
     let mut midi = RecordingMidiSink(Vec::new());
     let start = Instant::now();
     player.start(&state, &mut midi, start).unwrap();
@@ -743,8 +743,8 @@ mod tests {
   fn player_jump_propagates_midi_errors() {
     for key in [KeyCode::Home, KeyCode::PageUp, KeyCode::PageDown] {
       let mut state = navigation_song();
+      state.sequence.focus_index = 2;
       let mut player = Player::default();
-      player.state_mut().sequence_index = 2;
       let now = Instant::now();
       player.start(&state, &mut SilentMidiSink, now).unwrap();
       let result = try_player_key_event(
@@ -830,9 +830,9 @@ mod tests {
   /// editor focus to the player, without waiting for the next playback tick.
   fn assert_player_navigation_syncs_viewport(key: KeyCode) {
     let mut state = navigation_song();
+    state.sequence.focus_index = 2;
+    state.focus.row_index = 1;
     let mut player = Player::default();
-    player.state_mut().sequence_index = 2;
-    player.state_mut().row_index = 1;
     let mut midi = SilentMidiSink;
     player.start(&state, &mut midi, Instant::now()).unwrap();
 
