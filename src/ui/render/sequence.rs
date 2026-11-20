@@ -47,6 +47,7 @@ fn draw_list_block(
   area: Rect,
   title: &str,
   items: &NonEmpty<String>,
+  loop_region: Option<(usize, usize)>,
   focused_index: usize,
   end_index: usize,
   is_active: bool,
@@ -62,6 +63,15 @@ fn draw_list_block(
 
   let mut list_items: Vec<ListItem> = Vec::new();
   items.iter().enumerate().for_each(|(idx, name)| {
+    let name = if let Some((start, end)) = loop_region
+      && idx >= start
+      && idx <= end
+    {
+      format!("█{}", name)
+    } else {
+      format!(" {}", name)
+    };
+
     if idx == focused_index {
       let focused_row_bg = if is_active {
         FOCUSED_ROW_BG
@@ -122,6 +132,7 @@ pub fn draw_sequence_panel(
     sequence_panel_area,
     "Sequence",
     &sequence.titles,
+    sequence.loop_region,
     sequence.focus_index,
     sequence.end_of_song,
     is_active,

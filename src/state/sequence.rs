@@ -15,6 +15,8 @@ pub struct Sequence {
   /// Index of the last title in the sequence that is part of the song. Titles after this
   /// index can be seen as a "pool" of titles that can be used in the song.
   pub end_of_song: usize,
+  #[serde(default)]
+  pub loop_region: Option<(usize, usize)>,
 }
 
 impl Sequence {
@@ -212,6 +214,7 @@ mod tests {
           titles,
           focus_index: focus_seed % len,
           end_of_song: end_seed % len,
+          loop_region: None,
         }
       })
   }
@@ -268,6 +271,7 @@ mod tests {
       .unwrap(),
       focus_index: 2,
       end_of_song: 3,
+      loop_region: None,
     };
 
     sequence.to_previous_page(2);
@@ -286,6 +290,7 @@ mod tests {
       titles: NonEmpty::from_vec(vec!["A".to_string(), "B".to_string(), "C".to_string()]).unwrap(),
       focus_index: 1,
       end_of_song: 2,
+      loop_region: None,
     };
 
     sequence.to_first_title();

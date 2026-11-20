@@ -81,6 +81,7 @@ impl AppState {
         titles: NonEmpty::new(pattern_title),
         focus_index: 0,
         end_of_song: 0,
+        loop_region: None,
       },
       instruments,
       focus: Focus::default(),
@@ -613,6 +614,7 @@ pub fn test_state() -> AppState {
       titles: NonEmpty::new("Pattern".to_owned()),
       focus_index: 0,
       end_of_song: 0,
+      loop_region: None,
     },
     instruments: Instruments::DirectMapped(vec![]),
     focus: Focus {
@@ -644,6 +646,7 @@ pub fn minimal_song() -> AppState {
     titles: NonEmpty::new("Pattern".to_owned()),
     focus_index: 0,
     end_of_song: 0,
+    loop_region: None,
   };
 
   state
