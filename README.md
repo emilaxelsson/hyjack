@@ -187,6 +187,10 @@ Navigation:
 
 ### Player
 
+  * `Space` – Stop playback
+  * `Home` – Restart playback
+  * `PgUp`/`PgDown` – Go to the previous/next pattern of the song
+
 
 
 ## Layered velocity

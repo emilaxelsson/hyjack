@@ -64,6 +64,7 @@ struct EventContext<'a> {
   song_file_path: &'a Path,
   player: &'a mut Player,
   midi: &'a mut dyn MidiSink,
+  now: Instant,
 }
 
 impl Banner {
@@ -454,8 +455,492 @@ mod tests {
     }
   }
 
+  struct FailingMidiSink;
+
+  impl MidiSink for FailingMidiSink {
+    fn send(&mut self, _message: &[u8]) -> Result<()> {
+      anyhow::bail!("MIDI send failed")
+    }
+  }
+
   fn test_state() -> AppState {
     serde_json::from_str(include_str!("../tests/test.json")).unwrap()
+  }
+
+  /// Dispatch a player-mode key through the normal event handler, without applying its
+  /// returned viewport synchronization. The caller can inspect or apply the result.
+  fn player_key_event(
+    state: &mut AppState,
+    player: &mut Player,
+    midi: &mut dyn MidiSink,
+    key: KeyEvent,
+    song_file_path: &Path,
+    now: Instant,
+  ) -> HandleEventResult {
+    try_player_key_event(state, player, midi, key, song_file_path, now).unwrap()
+  }
+
+  fn try_player_key_event(
+    state: &mut AppState,
+    player: &mut Player,
+    midi: &mut dyn MidiSink,
+    key: KeyEvent,
+    song_file_path: &Path,
+    now: Instant,
+  ) -> Result<HandleEventResult> {
+    let mut pattern_scroll_state = ScrollViewState::default();
+    let mut dialog = None;
+    let mut context = EventContext {
+      pattern_scroll_state: &mut pattern_scroll_state,
+      viewports: Viewports {
+        sequence_height: 1,
+        pattern_size: Size::new(1, 1),
+      },
+      optional_dialog: &mut dialog,
+      song_file_path,
+      player,
+      midi,
+      now,
+    };
+    handle_event(
+      &UIMode::Player {
+        previous_mode: Box::new(UIMode::EditPattern),
+      },
+      Event::Key(key),
+      state,
+      &mut context,
+    )
+  }
+
+  /// Build five two-row song patterns with distinct pitches on every row.
+  /// From the middle pattern, adjacent and endpoint jumps have different destinations.
+  /// At 120 BPM and four rows per beat, each row lasts 125 ms; the distinct pitches
+  /// reveal whether MIDI scheduling follows the player position after a jump.
+  fn navigation_song() -> AppState {
+    let mut state = minimal_song();
+    let mut note = crate::state::test_state().patterns[0].tracks[0].notes[0]
+      .clone()
+      .unwrap();
+    state.patterns[0].num_rows = std::num::NonZero::new(2).unwrap();
+    let template = state.patterns[0].clone();
+    for sequence_index in 0..5 {
+      let mut pattern = template.clone();
+      pattern.title = format!("Pattern {sequence_index}");
+      note.semitone = Semitone((sequence_index * 2) as u8);
+      let first_note = note.clone();
+      note.semitone.0 += 1;
+      pattern.tracks.push(Track {
+        notes: vec![Some(first_note), Some(note.clone())],
+      });
+      if sequence_index == 0 {
+        state.patterns[0] = pattern;
+        state.sequence.titles[0] = "Pattern 0".to_owned();
+      } else {
+        state.sequence.titles.push(pattern.title.clone());
+        state.patterns.push(pattern);
+      }
+    }
+    state.sequence.end_of_song = 4;
+    state
+  }
+
+  /// Check that playback follows the position selected by a jump, independently of
+  /// which position that jump chooses. The old MIDI queue must not keep playing.
+  fn assert_playback_follows_jump(key: KeyCode) {
+    // Start on the middle pattern's second row so the old schedule would play its successor.
+    let mut state = navigation_song();
+    let mut player = Player::default();
+    player.state_mut().sequence_index = 2;
+    player.state_mut().row_index = 1;
+    let mut midi = RecordingMidiSink(Vec::new());
+    let start = Instant::now();
+    player.start(&state, &mut midi, start).unwrap();
+    midi.0.clear();
+
+    // Capture the resulting position rather than assuming a particular jump destination.
+    player_key_event(
+      &mut state,
+      &mut player,
+      &mut midi,
+      KeyEvent::from(key),
+      Path::new("unused.json"),
+      start + Duration::from_millis(37),
+    );
+    let jumped_sequence = player.state().sequence_index;
+    let jumped_row = player.state().row_index;
+    assert_ne!((jumped_sequence, jumped_row), (2, 1));
+
+    // Advance one row, including a possible pattern boundary, and compare the MIDI
+    // note with the row reached from the jump destination.
+    let (sequence_index, row_index) = if jumped_row == 1 {
+      ((jumped_sequence + 1) % (state.sequence.end_of_song + 1), 0)
+    } else {
+      (jumped_sequence, jumped_row + 1)
+    };
+    player
+      .tick(&state, &mut midi, start + Duration::from_millis(162))
+      .unwrap();
+    assert_eq!(
+      (player.state().sequence_index, player.state().row_index),
+      (sequence_index, row_index)
+    );
+    assert_eq!(
+      player.state().time,
+      Duration::from_millis((sequence_index as u64 * 2 + row_index as u64) * 125)
+    );
+    assert_eq!(
+      midi.0.last(),
+      Some(&vec![
+        MIDI_NOTE_ON,
+        36 + (sequence_index as u8 * 2) + row_index as u8,
+        64
+      ])
+    );
+  }
+
+  #[test]
+  fn playback_follows_home_jump() {
+    assert_playback_follows_jump(KeyCode::Home);
+  }
+
+  #[test]
+  fn playback_follows_page_up_jump() {
+    assert_playback_follows_jump(KeyCode::PageUp);
+  }
+
+  #[test]
+  fn playback_follows_page_down_jump() {
+    assert_playback_follows_jump(KeyCode::PageDown);
+  }
+
+  #[test]
+  fn player_keys_choose_their_jump_destinations() {
+    for (key, target) in [
+      (KeyCode::Home, 0),
+      (KeyCode::PageUp, 1),
+      (KeyCode::PageDown, 3),
+    ] {
+      let mut state = navigation_song();
+      let mut player = Player::default();
+      player.state_mut().sequence_index = 2;
+      player.state_mut().row_index = 1;
+      player_key_event(
+        &mut state,
+        &mut player,
+        &mut SilentMidiSink,
+        KeyEvent::from(key),
+        Path::new("unused.json"),
+        Instant::now(),
+      );
+      assert_eq!(
+        (player.state().sequence_index, player.state().row_index),
+        (target, 0),
+        "{key:?}"
+      );
+    }
+  }
+
+  #[test]
+  fn page_up_restarts_first_pattern_and_rebases_playback() {
+    let mut state = navigation_song();
+    let mut player = Player::default();
+    player.state_mut().row_index = 1;
+    let mut midi = RecordingMidiSink(Vec::new());
+    let start = Instant::now();
+    player.start(&state, &mut midi, start).unwrap();
+    midi.0.clear();
+
+    let jump = start + Duration::from_millis(50);
+    let result = player_key_event(
+      &mut state,
+      &mut player,
+      &mut midi,
+      KeyEvent::from(KeyCode::PageUp),
+      Path::new("unused.json"),
+      jump,
+    );
+    assert!(result.handled);
+    assert_eq!(
+      (player.state().sequence_index, player.state().row_index),
+      (0, 0)
+    );
+    assert_eq!(player.state().time, Duration::ZERO);
+    assert_eq!(midi.0, vec![vec![MIDI_NOTE_ON, 36, 64]]);
+    assert_eq!(
+      player.next_deadline(),
+      Some(jump + Duration::from_millis(125))
+    );
+
+    player
+      .tick(&state, &mut midi, start + Duration::from_millis(125))
+      .unwrap();
+    assert_eq!(midi.0.len(), 1);
+    player
+      .tick(&state, &mut midi, jump + Duration::from_millis(125))
+      .unwrap();
+    assert_eq!(player.state().row_index, 1);
+    assert_eq!(
+      midi.0,
+      vec![vec![MIDI_NOTE_ON, 36, 64], vec![MIDI_NOTE_ON, 37, 64]]
+    );
+  }
+
+  #[test]
+  fn successive_jumps_play_each_note_once_across_song_loop() {
+    let mut state = navigation_song();
+    let mut player = Player::default();
+    player.state_mut().sequence_index = 3;
+    let mut midi = RecordingMidiSink(Vec::new());
+    let start = Instant::now();
+    player.start(&state, &mut midi, start).unwrap();
+    midi.0.clear();
+
+    for (key, millis) in [
+      (KeyCode::PageDown, 25),
+      (KeyCode::PageUp, 50),
+      (KeyCode::PageDown, 75),
+    ] {
+      player_key_event(
+        &mut state,
+        &mut player,
+        &mut midi,
+        KeyEvent::from(key),
+        Path::new("unused.json"),
+        start + Duration::from_millis(millis),
+      );
+    }
+
+    // Two 125 ms rows in the last pattern lead back to the first pattern.
+    player
+      .tick(&state, &mut midi, start + Duration::from_millis(325))
+      .unwrap();
+    assert_eq!(
+      (player.state().sequence_index, player.state().row_index),
+      (0, 0)
+    );
+    assert_eq!(player.state().time, Duration::ZERO);
+    player
+      .tick(&state, &mut midi, start + Duration::from_millis(450))
+      .unwrap();
+    assert_eq!(
+      (player.state().sequence_index, player.state().row_index),
+      (0, 1)
+    );
+    assert_eq!(
+      midi.0,
+      vec![
+        vec![MIDI_NOTE_ON, 44, 64],
+        vec![MIDI_NOTE_ON, 42, 64],
+        vec![MIDI_NOTE_ON, 44, 64],
+        vec![MIDI_NOTE_ON, 45, 64],
+        vec![MIDI_NOTE_ON, 36, 64],
+        vec![MIDI_NOTE_ON, 37, 64],
+      ]
+    );
+  }
+
+  #[test]
+  fn player_jump_propagates_midi_errors() {
+    for key in [KeyCode::Home, KeyCode::PageUp, KeyCode::PageDown] {
+      let mut state = navigation_song();
+      let mut player = Player::default();
+      player.state_mut().sequence_index = 2;
+      let now = Instant::now();
+      player.start(&state, &mut SilentMidiSink, now).unwrap();
+      let result = try_player_key_event(
+        &mut state,
+        &mut player,
+        &mut FailingMidiSink,
+        KeyEvent::from(key),
+        Path::new("unused.json"),
+        now,
+      );
+      match result {
+        Err(error) => assert_eq!(error.to_string(), "MIDI send failed", "{key:?}"),
+        Ok(_) => panic!("{key:?} should propagate the MIDI error"),
+      }
+    }
+  }
+
+  #[test]
+  fn editing_keys_do_not_modify_song_or_playback_in_player_mode() {
+    let mut state = navigation_song();
+    let mut player = Player::default();
+    let mut midi = RecordingMidiSink(Vec::new());
+    let now = Instant::now();
+    player.start(&state, &mut midi, now).unwrap();
+    let song_before = serde_json::to_value(&state).unwrap();
+    let deadline = player.next_deadline();
+    let messages = midi.0.clone();
+
+    for key in [
+      KeyCode::Char('a'),
+      KeyCode::Delete,
+      KeyCode::Down,
+      KeyCode::F(2),
+    ] {
+      let result = player_key_event(
+        &mut state,
+        &mut player,
+        &mut midi,
+        KeyEvent::from(key),
+        Path::new("unused.json"),
+        now,
+      );
+      assert!(!result.handled, "{key:?}");
+      assert!(result.new_mode.is_none());
+      assert!(result.dialog.is_none());
+      assert_eq!(result.viewport_sync, ViewportSync::None);
+      assert_eq!(serde_json::to_value(&state).unwrap(), song_before);
+      assert_eq!(player.next_deadline(), deadline);
+      assert_eq!(midi.0, messages);
+    }
+  }
+
+  #[test]
+  fn space_stops_playback_and_returns_to_editor() {
+    let mut state = navigation_song();
+    let mut player = Player::default();
+    let mut midi = RecordingMidiSink(Vec::new());
+    let now = Instant::now();
+    player.start(&state, &mut midi, now).unwrap();
+    let messages = midi.0.clone();
+
+    let result = player_key_event(
+      &mut state,
+      &mut player,
+      &mut midi,
+      KeyEvent::from(KeyCode::Char(' ')),
+      Path::new("unused.json"),
+      now,
+    );
+    assert!(result.handled);
+    assert!(!result.quit);
+    assert_eq!(result.new_mode, Some(UIMode::EditPattern));
+    assert!(player.next_deadline().is_none());
+    assert!(
+      player
+        .tick(&state, &mut midi, now + Duration::from_secs(1))
+        .is_err()
+    );
+    assert_eq!(midi.0, messages);
+  }
+
+  /// Verify the key requests immediate synchronization and that applying it moves
+  /// editor focus to the player, without waiting for the next playback tick.
+  fn assert_player_navigation_syncs_viewport(key: KeyCode) {
+    let mut state = navigation_song();
+    let mut player = Player::default();
+    player.state_mut().sequence_index = 2;
+    player.state_mut().row_index = 1;
+    let mut midi = SilentMidiSink;
+    player.start(&state, &mut midi, Instant::now()).unwrap();
+
+    let result = player_key_event(
+      &mut state,
+      &mut player,
+      &mut midi,
+      KeyEvent::from(key),
+      Path::new("unused.json"),
+      Instant::now(),
+    );
+    assert!(result.handled, "{key:?} should be handled");
+    assert_eq!(result.viewport_sync, ViewportSync::PlayerPosition);
+    // Apply the handler's request as the event loop does.
+    let mut sequence_scroll_state = ScrollViewState::default();
+    let mut pattern_scroll_state = ScrollViewState::default();
+    sync_viewport(
+      result.viewport_sync,
+      &mut state,
+      &player,
+      &mut sequence_scroll_state,
+      &mut pattern_scroll_state,
+      Viewports {
+        sequence_height: 1,
+        pattern_size: Size::new(1, 1),
+      },
+    );
+    assert_eq!(state.sequence.focus_index, player.state().sequence_index);
+    assert_eq!(state.focus.row_index, player.state().row_index);
+  }
+
+  #[test]
+  fn home_immediately_syncs_player_viewport() {
+    assert_player_navigation_syncs_viewport(KeyCode::Home);
+  }
+
+  #[test]
+  fn page_up_immediately_syncs_player_viewport() {
+    assert_player_navigation_syncs_viewport(KeyCode::PageUp);
+  }
+
+  #[test]
+  fn page_down_immediately_syncs_player_viewport() {
+    assert_player_navigation_syncs_viewport(KeyCode::PageDown);
+  }
+
+  #[test]
+  /// Saving in player mode should persist the song without stopping or rescheduling playback.
+  fn ctrl_s_saves_while_playing() {
+    let mut state = navigation_song();
+    state.song_title = "Saved during playback".to_owned();
+    let mut player = Player::default();
+    let mut midi = SilentMidiSink;
+    player.start(&state, &mut midi, Instant::now()).unwrap();
+    let deadline = player.next_deadline();
+    let timestamp = std::time::SystemTime::now()
+      .duration_since(std::time::UNIX_EPOCH)
+      .unwrap()
+      .as_nanos();
+    let path = std::env::temp_dir().join(format!(
+      "hyjack-player-save-{}-{timestamp}.json",
+      std::process::id()
+    ));
+
+    let result = player_key_event(
+      &mut state,
+      &mut player,
+      &mut midi,
+      KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL),
+      &path,
+      Instant::now(),
+    );
+    // Reload the saved file to verify persistence, then remove the temporary file.
+    let loaded = AppState::load_from_file(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+
+    assert!(result.handled);
+    assert!(!result.quit);
+    assert!(result.new_mode.is_none());
+    assert!(result.banner.unwrap().text.starts_with("Saved "));
+    assert_eq!(loaded.song_title, "Saved during playback");
+    assert_eq!(player.next_deadline(), deadline);
+  }
+
+  #[test]
+  /// A failed save must be reported without leaving player mode or interrupting playback.
+  fn ctrl_s_reports_save_errors_while_playing() {
+    let mut state = navigation_song();
+    let mut player = Player::default();
+    let mut midi = SilentMidiSink;
+    player.start(&state, &mut midi, Instant::now()).unwrap();
+    let deadline = player.next_deadline();
+
+    // A directory cannot be written as a song file, so this exercises the error banner.
+    let result = player_key_event(
+      &mut state,
+      &mut player,
+      &mut midi,
+      KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL),
+      &std::env::temp_dir(),
+      Instant::now(),
+    );
+
+    assert!(result.handled);
+    assert!(!result.quit);
+    assert!(result.new_mode.is_none());
+    assert!(result.banner.unwrap().text.starts_with("Failure saving "));
+    assert_eq!(player.next_deadline(), deadline);
   }
 
   #[test]
@@ -1402,6 +1887,7 @@ mod tests {
         song_file_path: Path::new("test.json"),
         player: &mut player,
         midi: &mut midi,
+        now: Instant::now(),
       };
       handle_event(&UIMode::EditPattern, quit.clone(), &mut state, &mut context).unwrap()
     };
@@ -1416,6 +1902,7 @@ mod tests {
         song_file_path: Path::new("test.json"),
         player: &mut player,
         midi: &mut midi,
+        now: Instant::now(),
       };
       handle_event(
         &UIMode::Player {
@@ -1427,7 +1914,7 @@ mod tests {
       )
       .unwrap()
     };
-    assert!(!result.quit);
+    assert!(result.quit);
   }
 }
 
@@ -1568,6 +2055,43 @@ fn handle_edit_settings_event(
   }
 }
 
+fn handle_player_event(
+  state: &AppState,
+  player: &mut Player,
+  midi: &mut dyn MidiSink,
+  key: KeyEvent,
+  now: Instant,
+) -> Result<HandleEventResult> {
+  let handled = match key.code {
+    KeyCode::Home => {
+      player.restart(state, midi, now)?;
+      true
+    }
+    KeyCode::PageUp => {
+      player.previous_pattern(state, midi, now)?;
+      true
+    }
+    KeyCode::PageDown => {
+      player.next_pattern(state, midi, now)?;
+      true
+    }
+    _ => false,
+  };
+
+  Ok(HandleEventResult {
+    handled,
+    quit: false,
+    new_mode: None,
+    banner: None,
+    dialog: None,
+    viewport_sync: if handled {
+      ViewportSync::PlayerPosition
+    } else {
+      ViewportSync::None
+    },
+  })
+}
+
 fn handle_event(
   mode: &UIMode,
   event: Event,
@@ -1614,7 +2138,7 @@ fn handle_event(
       });
     }
 
-    context.player.start(state, context.midi, Instant::now())?;
+    context.player.start(state, context.midi, context.now)?;
     return Ok(HandleEventResult {
       handled: true,
       quit: false,
@@ -1624,17 +2148,6 @@ fn handle_event(
       banner: None,
       dialog: None,
       viewport_sync: ViewportSync::PlayerPosition,
-    });
-  }
-
-  if matches!(mode, UIMode::Player { .. }) {
-    return Ok(HandleEventResult {
-      handled: false,
-      quit: false,
-      new_mode: None,
-      banner: None,
-      dialog: None,
-      viewport_sync: ViewportSync::None,
     });
   }
 
@@ -1693,14 +2206,9 @@ fn handle_event(
       let result = handle_edit_settings_event(state, key, *setting);
       Ok(result)
     }
-    UIMode::Player { .. } => Ok(HandleEventResult {
-      handled: false,
-      quit: false,
-      new_mode: None,
-      banner: None,
-      dialog: None,
-      viewport_sync: ViewportSync::None,
-    }),
+    UIMode::Player { .. } => {
+      handle_player_event(state, context.player, context.midi, key, context.now)
+    }
   }
 }
 
@@ -1867,6 +2375,7 @@ pub fn run_app(
           song_file_path,
           player: &mut player,
           midi,
+          now: Instant::now(),
         };
         handle_event(&mode, event, &mut state, &mut context)?
       };

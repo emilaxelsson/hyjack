@@ -22,6 +22,27 @@ pub struct PlayerState {
   pub row_index: usize,
 }
 
+impl PlayerState {
+  pub fn restart(&mut self) {
+    self.sequence_index = 0;
+    self.row_index = 0;
+  }
+
+  pub fn previous_pattern(&mut self) {
+    if self.sequence_index > 0 {
+      self.sequence_index -= 1;
+    }
+    self.row_index = 0;
+  }
+
+  pub fn next_pattern(&mut self, end_of_song: usize) {
+    if self.sequence_index < end_of_song {
+      self.sequence_index += 1;
+      self.row_index = 0;
+    }
+  }
+}
+
 pub trait MidiSink {
   fn send(&mut self, message: &[u8]) -> Result<()>;
 }
@@ -172,6 +193,46 @@ impl Player {
   pub fn stop(&mut self) {
     self.playback = None;
   }
+
+  /// Restart at the beginning.
+  pub fn restart(&mut self, song: &AppState, midi: &mut dyn MidiSink, now: Instant) -> Result<()> {
+    self.state.restart();
+    self.reschedule(song, midi, now)
+  }
+
+  /// Jump to the start of the previous pattern, or restart the first pattern.
+  pub fn previous_pattern(
+    &mut self,
+    song: &AppState,
+    midi: &mut dyn MidiSink,
+    now: Instant,
+  ) -> Result<()> {
+    self.state.previous_pattern();
+    self.reschedule(song, midi, now)
+  }
+
+  /// Jump to the next song pattern, leaving active playback unchanged at the end.
+  pub fn next_pattern(
+    &mut self,
+    song: &AppState,
+    midi: &mut dyn MidiSink,
+    now: Instant,
+  ) -> Result<()> {
+    let previous_index = self.state.sequence_index;
+    self.state.next_pattern(song.sequence.end_of_song);
+    if self.state.sequence_index != previous_index {
+      self.reschedule(song, midi, now)?;
+    }
+    Ok(())
+  }
+
+  /// Rebase the active timeline after a cursor jump; stopped players need no schedule.
+  fn reschedule(&mut self, song: &AppState, midi: &mut dyn MidiSink, now: Instant) -> Result<()> {
+    if let Some(playback) = &mut self.playback {
+      playback.seek(song, &mut self.state, midi, now)?;
+    }
+    Ok(())
+  }
 }
 
 impl Playback {
@@ -183,26 +244,47 @@ impl Playback {
   ) -> Result<Self> {
     normalize_position(song, player);
     let timeline = Timeline::from_song(song)?;
-    player.time = timeline.row(player)?.start_time;
-    let start_time = Timeline::duration_nanos(player.time);
     let mut playback = Self {
       start_at: now,
-      start_time,
-      next_row_at: now + timeline.row(player)?.duration,
+      start_time: 0,
+      next_row_at: now,
       timeline,
       pending_notes: BinaryHeap::new(),
       last_program: None,
     };
-    for (event_index, event) in playback.timeline.notes.iter().enumerate() {
+    playback.seek(song, player, midi, now)?;
+    Ok(playback)
+  }
+
+  /// Rebuild the note queue relative to the selected row, using the same early-note
+  /// clamping and loop rules as playback start. Previously queued notes must not survive.
+  fn seek(
+    &mut self,
+    song: &AppState,
+    player: &mut PlayerState,
+    midi: &mut dyn MidiSink,
+    now: Instant,
+  ) -> Result<()> {
+    let row = self.timeline.row(player)?;
+    player.time = row.start_time;
+    self.start_at = now;
+    self.start_time = Timeline::duration_nanos(player.time);
+    self.next_row_at = now + row.duration;
+    self.pending_notes.clear();
+
+    // Rows before the destination belong to the next loop. Target and later rows
+    // stay in the initial loop, with early notes clamped to the seek time.
+    for (event_index, event) in self.timeline.notes.iter().enumerate() {
       let initial =
         (event.sequence_index, event.row_index) >= (player.sequence_index, player.row_index);
       let cycle = if initial { 0 } else { 1 };
-      playback
+      self
         .pending_notes
-        .push(Reverse(playback.schedule_note(event_index, cycle, initial)));
+        .push(Reverse(self.schedule_note(event_index, cycle, initial)));
     }
-    playback.tick(song, player, midi, now)?;
-    Ok(playback)
+
+    // The MIDI device retains its current program across a seek.
+    self.tick(song, player, midi, now)
   }
 
   pub fn next_deadline(&self) -> Instant {
@@ -488,6 +570,144 @@ mod tests {
     } else {
       Effect::Delay(magnitude)
     }
+  }
+
+  /// Jumps stay within the playable sequence. Previous and restart select row
+  /// zero, while a blocked next jump preserves the current row.
+  #[test]
+  fn jumps_respect_song_boundaries() {
+    let end_of_song = 2;
+    for sequence_index in 0..=end_of_song {
+      for row_index in [0, 1] {
+        let mut player = PlayerState {
+          sequence_index,
+          row_index,
+          ..Default::default()
+        };
+        player.restart();
+        assert_eq!((player.sequence_index, player.row_index), (0, 0));
+
+        player.sequence_index = sequence_index;
+        player.row_index = row_index;
+        player.previous_pattern();
+        assert_eq!(
+          (player.sequence_index, player.row_index),
+          (sequence_index.saturating_sub(1), 0)
+        );
+
+        player.sequence_index = sequence_index;
+        player.row_index = row_index;
+        player.next_pattern(end_of_song);
+        let expected = if sequence_index == end_of_song {
+          (sequence_index, row_index)
+        } else {
+          (sequence_index + 1, 0)
+        };
+        assert_eq!((player.sequence_index, player.row_index), expected);
+      }
+    }
+  }
+
+  /// Seeking must discard the old delayed note, play overdue target notes, and
+  /// schedule later target notes relative to the jump rather than the original start.
+  #[test]
+  fn jump_reschedules_delayed_and_early_notes() {
+    let mut state = minimal_song();
+    state.patterns[0].num_rows = std::num::NonZero::new(2).unwrap();
+    state.patterns[0].tracks.push(Track {
+      notes: vec![Some(pitched_note(0, 1, Some(90)))],
+    });
+    let mut target = state.patterns[0].clone();
+    target.title = "Target".to_owned();
+    target.tracks[0].notes = vec![
+      Some(pitched_note(4, 2, Some(-30))),
+      Some(pitched_note(5, 2, Some(30))),
+    ];
+    state.patterns.push(target);
+    state.sequence.titles.push("Target".to_owned());
+    state.sequence.end_of_song = 1;
+    let start = Instant::now();
+    let jump = start + Duration::from_millis(25);
+    let mut player = Player::default();
+    let mut midi = RecordingMidiSink(Vec::new());
+    player.start(&state, &mut midi, start).unwrap();
+
+    // The target's early first note is due immediately at the new position.
+    player.next_pattern(&state, &mut midi, jump).unwrap();
+    assert_eq!(player.state().time, Duration::from_millis(250));
+    assert_eq!(
+      midi.0,
+      vec![vec![MIDI_PROGRAM_CHANGE, 2], vec![MIDI_NOTE_ON, 40, 64]]
+    );
+    assert_eq!(
+      player.next_deadline(),
+      Some(jump + Duration::from_millis(125))
+    );
+
+    // The abandoned source note would have played at start + 112.5 ms.
+    player
+      .tick(&state, &mut midi, start + Duration::from_millis(113))
+      .unwrap();
+    assert_eq!(midi.0.len(), 2);
+    player
+      .tick(&state, &mut midi, jump + Duration::from_micros(162_500))
+      .unwrap();
+    assert_eq!(player.state().row_index, 1);
+    assert_eq!(midi.0.last(), Some(&vec![MIDI_NOTE_ON, 41, 64]));
+  }
+
+  /// A blocked next-pattern jump must not replay the current row or postpone its deadline.
+  #[test]
+  fn blocked_next_jump_preserves_active_playback_schedule() {
+    let mut state = minimal_song();
+    state.patterns[0].tracks.push(Track {
+      notes: vec![Some(pitched_note(0, 1, Some(90)))],
+    });
+    let start = Instant::now();
+    let mut player = Player::default();
+    let mut midi = RecordingMidiSink(Vec::new());
+    player.start(&state, &mut midi, start).unwrap();
+    let deadline = player.next_deadline();
+
+    player
+      .next_pattern(&state, &mut midi, start + Duration::from_millis(50))
+      .unwrap();
+    assert_eq!(player.next_deadline(), deadline);
+    assert!(midi.0.is_empty());
+    player.tick(&state, &mut midi, deadline.unwrap()).unwrap();
+    assert_eq!(
+      midi.0,
+      vec![vec![MIDI_PROGRAM_CHANGE, 1], vec![MIDI_NOTE_ON, 36, 64]]
+    );
+  }
+
+  /// Restart must replay the first row even if the cursor is already there.
+  #[test]
+  fn restart_replays_the_current_first_row() {
+    let mut state = minimal_song();
+    state.patterns[0].tracks.push(Track {
+      notes: vec![Some(pitched_note(0, 1, None))],
+    });
+    let start = Instant::now();
+    let restart = start + Duration::from_millis(50);
+    let mut player = Player::default();
+    let mut midi = RecordingMidiSink(Vec::new());
+    player.start(&state, &mut midi, start).unwrap();
+
+    player.restart(&state, &mut midi, restart).unwrap();
+
+    assert_eq!(
+      midi.0,
+      vec![
+        vec![MIDI_PROGRAM_CHANGE, 1],
+        vec![MIDI_NOTE_ON, 36, 64],
+        vec![MIDI_NOTE_ON, 36, 64],
+      ]
+    );
+    assert_eq!(
+      player.next_deadline(),
+      Some(restart + Duration::from_millis(125))
+    );
   }
 
   #[test]
