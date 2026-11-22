@@ -952,6 +952,106 @@ mod tests {
     assert_eq!(player.next_deadline(), deadline);
   }
 
+  fn sequence_key(state: &mut AppState, player: &mut Player, key: KeyEvent) -> HandleEventResult {
+    let mut pattern_scroll_state = ScrollViewState::default();
+    let mut dialog = None;
+    let mut midi = SilentMidiSink;
+    let mut context = EventContext {
+      pattern_scroll_state: &mut pattern_scroll_state,
+      viewports: Viewports {
+        sequence_height: 10,
+        pattern_size: Size::new(40, 10),
+      },
+      optional_dialog: &mut dialog,
+      song_file_path: Path::new("test.json"),
+      player,
+      midi: &mut midi,
+      now: Instant::now(),
+    };
+    handle_event(&UIMode::EditSequence, Event::Key(key), state, &mut context).unwrap()
+  }
+
+  fn stopped_player_at_focus(state: &AppState, now: Instant) -> Player {
+    let mut player = Player::default();
+    player.start(state, &mut SilentMidiSink, now).unwrap();
+    player.stop();
+    player
+  }
+
+  #[test]
+  fn deleting_sequence_entries_clamps_stopped_player_and_keeps_ui_renderable() {
+    let mut state = minimal_song();
+    for _ in 0..4 {
+      state.sequence.duplicate_focused_title();
+    }
+    state.sequence.focus_index = 3;
+    let now = Instant::now();
+    let mut player = stopped_player_at_focus(&state, now);
+
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    let mut sequence_scroll_state = ScrollViewState::default();
+    let mut pattern_scroll_state = ScrollViewState::default();
+    // The first deletion leaves index 3 valid; subsequent deletions clamp it.
+    for expected_index in [3, 2, 1, 0] {
+      let result = sequence_key(&mut state, &mut player, KeyEvent::from(KeyCode::Delete));
+      assert!(result.handled);
+      assert!(result.banner.is_none());
+      assert_eq!(player.state().sequence_index, expected_index);
+      terminal
+        .draw(|frame| {
+          draw_ui(
+            frame,
+            DrawState {
+              app: &state,
+              player: &player,
+              mode: &UIMode::EditSequence,
+            },
+            &mut sequence_scroll_state,
+            &mut pattern_scroll_state,
+            None,
+            None,
+          );
+        })
+        .unwrap();
+    }
+
+    let result = sequence_key(&mut state, &mut player, KeyEvent::from(KeyCode::Delete));
+    assert!(result.banner.is_some());
+    assert_eq!(player.state().sequence_index, 0);
+    player.start(&state, &mut SilentMidiSink, now).unwrap();
+    assert_eq!(player.state().sequence_index, 0);
+    assert_eq!(player.state().time, Duration::ZERO);
+  }
+
+  #[test]
+  fn moving_song_end_clamps_stopped_player_sequence_and_row() {
+    let mut state = minimal_song();
+    state.pattern_defaults.num_rows = std::num::NonZero::new(5).unwrap();
+    state.insert_new_pattern();
+    state.focus.row_index = 4;
+    let now = Instant::now();
+    let mut player = stopped_player_at_focus(&state, now);
+    assert_eq!(
+      (player.state().sequence_index, player.state().row_index),
+      (1, 4)
+    );
+
+    // Moving the song end excludes the five-row pattern, leaving a one-row pattern.
+    let result = sequence_key(
+      &mut state,
+      &mut player,
+      KeyEvent::new(KeyCode::Down, KeyModifiers::CONTROL),
+    );
+    assert!(result.handled);
+    assert!(result.banner.is_none());
+    assert_eq!(state.sequence.end_of_song, 0);
+    assert_eq!(player.state().sequence_index, 0);
+    assert_eq!(player.state().row_index, 0);
+    player.start(&state, &mut SilentMidiSink, now).unwrap();
+    assert_eq!(player.state().sequence_index, 0);
+    assert_eq!(player.state().row_index, 0);
+  }
+
   #[test]
   fn playback_deadlines_are_processed_during_continuous_input() {
     let mut state = minimal_song();
@@ -2209,6 +2309,8 @@ fn handle_event(
     UIMode::EditPatternElement => Ok(handle_edit_pattern_element_event(state, key)),
     UIMode::EditSequence => {
       let result = handle_edit_sequence_event(state, context.viewports, key);
+      // Prevent sequence edits from leaving the stopped playback position outside the song
+      context.player.normalize_position(state);
       Ok(result)
     }
     UIMode::EditSetting(setting) => {

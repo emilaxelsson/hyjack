@@ -243,6 +243,13 @@ impl Player {
     }
     Ok(())
   }
+
+  /// Keep the stopped playback position within the current song after an edit.
+  ///
+  /// Only call while stopped: this does not rebuild an active playback timeline.
+  pub fn normalize_position(&mut self, song: &AppState) {
+    normalize_position(song, &mut self.state);
+  }
 }
 
 impl Playback {
