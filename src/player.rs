@@ -101,6 +101,10 @@ pub struct Playback {
   start_time: i128,
   next_row_at: Instant,
   timeline: Timeline,
+  /// True if playback started or sought beyond the loop end; false otherwise.
+  /// When true, playback wraps at the song end before reaching the loop end,
+  /// so notes after that wrap are shifted by one song duration on the timeline.
+  initial_wrap: bool,
   /// Priority queue containing the next occurrence of each timeline note.
   ///
   /// `Reverse` puts the earliest event first, including early notes from a
@@ -144,6 +148,9 @@ struct Timeline {
   rows: Vec<Vec<TimelineRow>>,
   notes: Vec<NoteEvent>,
   duration: Duration,
+  loop_start: usize,
+  loop_end: usize,
+  loop_duration: Duration,
 }
 
 #[derive(Default)]
@@ -266,6 +273,8 @@ impl Playback {
       start_time: 0,
       next_row_at: now,
       timeline,
+      // The call to `seek` below may make this true
+      initial_wrap: false,
       pending_notes: BinaryHeap::new(),
       last_program: None,
     };
@@ -287,21 +296,44 @@ impl Playback {
     self.start_at = now;
     self.start_time = Timeline::duration_nanos(player.time);
     self.next_row_at = now + row.duration;
+    self.initial_wrap = player.sequence_index > self.timeline.loop_end;
     self.pending_notes.clear();
 
-    // Rows before the destination belong to the next loop. Target and later rows
-    // stay in the initial loop, with early notes clamped to the seek time.
-    for (event_index, event) in self.timeline.notes.iter().enumerate() {
-      let initial =
-        (event.sequence_index, event.row_index) >= (player.sequence_index, player.row_index);
-      let cycle = if initial { 0 } else { 1 };
-      self
-        .pending_notes
-        .push(Reverse(self.schedule_note(event_index, cycle, initial)));
+    for event_index in 0..self.timeline.notes.len() {
+      if let Some(scheduled) = self.initial_note(event_index, player) {
+        self.pending_notes.push(Reverse(scheduled));
+      }
     }
 
     // The MIDI device retains its current program across a seek.
     self.tick(song, player, midi, now)
+  }
+
+  /// Returns the first scheduled occurrence of a note after a seek, or `None`
+  /// if it will not be played. The initial path plays once; notes in the loop
+  /// region are rescheduled on subsequent traversals.
+  fn initial_note(&self, event_index: usize, player: &PlayerState) -> Option<ScheduledNote> {
+    let event = &self.timeline.notes[event_index];
+    let in_loop = self.timeline.in_loop(event.sequence_index);
+    let after_position =
+      (event.sequence_index, event.row_index) >= (player.sequence_index, player.row_index);
+    let on_initial_path = if self.initial_wrap {
+      after_position || event.sequence_index <= self.timeline.loop_end
+    } else {
+      after_position && event.sequence_index <= self.timeline.loop_end
+    };
+    if !on_initial_path && !in_loop {
+      return None;
+    }
+
+    // Clamp only notes ahead of the seek position; an already missed early note
+    // from a later traversal must not be played immediately.
+    let cycle = u64::from(!on_initial_path);
+    let scheduled = self.schedule_note(event_index, cycle, on_initial_path && after_position);
+    if !in_loop && scheduled.time < self.start_time {
+      return None;
+    }
+    Some(scheduled)
   }
 
   pub fn next_deadline(&self) -> Instant {
@@ -321,7 +353,12 @@ impl Playback {
       let note_at = self.note_deadline();
       // Row boundaries take precedence over notes at the same instant.
       if note_at.is_none_or(|note_at| self.next_row_at <= note_at) {
-        advance_position(song, player)?;
+        advance_position(
+          song,
+          player,
+          self.timeline.loop_start,
+          self.timeline.loop_end,
+        )?;
         let row = self.timeline.row(player)?;
         player.time = row.start_time;
         self.next_row_at += row.duration;
@@ -340,11 +377,14 @@ impl Playback {
           .ok_or_else(|| anyhow::anyhow!("Scheduled note is missing from the song"))?;
         let event_index = scheduled.event_index;
         let next_cycle = scheduled.cycle + 1;
+        let repeats = self.timeline.in_loop(event.sequence_index);
         self.play_note(note, midi)?;
         self.pending_notes.pop();
-        self
-          .pending_notes
-          .push(Reverse(self.schedule_note(event_index, next_cycle, false)));
+        if repeats {
+          self
+            .pending_notes
+            .push(Reverse(self.schedule_note(event_index, next_cycle, false)));
+        }
       }
     }
     Ok(())
@@ -352,11 +392,17 @@ impl Playback {
 
   fn schedule_note(&self, event_index: usize, mut cycle: u64, clamp: bool) -> ScheduledNote {
     let event = &self.timeline.notes[event_index];
-    let loop_duration = Timeline::duration_nanos(self.timeline.duration);
-    let mut time = event.time + i128::from(cycle) * loop_duration;
+    let loop_duration = Timeline::duration_nanos(self.timeline.loop_duration);
+    // Entries reached after the initial song-end wrap are shifted by one song duration.
+    let offset = if self.initial_wrap && event.sequence_index <= self.timeline.loop_end {
+      Timeline::duration_nanos(self.timeline.duration)
+    } else {
+      0
+    };
+    let mut time = event.time + offset + i128::from(cycle) * loop_duration;
     if clamp {
       time = time.max(self.start_time);
-    } else {
+    } else if self.timeline.in_loop(event.sequence_index) {
       while time < self.start_time {
         cycle += 1;
         time += loop_duration;
@@ -431,6 +477,10 @@ impl Timeline {
       .sequence
       .end_of_song
       .min(song.sequence.titles.len() - 1);
+    let (loop_start, loop_end) = song.sequence.loop_region.unwrap_or((0, last_song_index));
+    if loop_start > loop_end || loop_end > last_song_index {
+      bail!("Loop region is outside the playable song");
+    }
     let mut bpm = song.initial_bpm;
     let mut start_time = Duration::ZERO;
     let mut rows = Vec::with_capacity(last_song_index + 1);
@@ -487,15 +537,25 @@ impl Timeline {
       )
     });
 
+    let last_loop_row = rows[loop_end].last().unwrap();
+    let loop_duration =
+      last_loop_row.start_time + last_loop_row.duration - rows[loop_start][0].start_time;
     Ok(Self {
       rows,
       notes,
       duration: start_time,
+      loop_start,
+      loop_end,
+      loop_duration,
     })
   }
 
   fn duration_nanos(duration: Duration) -> i128 {
     i128::from(duration.as_secs()) * 1_000_000_000 + i128::from(duration.subsec_nanos())
+  }
+
+  fn in_loop(&self, sequence_index: usize) -> bool {
+    (self.loop_start..=self.loop_end).contains(&sequence_index)
   }
 
   fn row(&self, player: &PlayerState) -> Result<&TimelineRow> {
@@ -527,7 +587,12 @@ fn normalize_position(song: &AppState, player: &mut PlayerState) {
   }
 }
 
-fn advance_position(song: &AppState, player: &mut PlayerState) -> Result<()> {
+fn advance_position(
+  song: &AppState,
+  player: &mut PlayerState,
+  loop_start: usize,
+  loop_end: usize,
+) -> Result<()> {
   let num_rows = current_pattern(song, player)?.num_rows.get();
   if player.row_index + 1 < num_rows {
     player.row_index += 1;
@@ -536,7 +601,9 @@ fn advance_position(song: &AppState, player: &mut PlayerState) -> Result<()> {
       .sequence
       .end_of_song
       .min(song.sequence.titles.len() - 1);
-    player.sequence_index = if player.sequence_index >= last_song_index {
+    player.sequence_index = if player.sequence_index == loop_end {
+      loop_start
+    } else if player.sequence_index >= last_song_index {
       0
     } else {
       player.sequence_index + 1
@@ -586,6 +653,210 @@ mod tests {
       Effect::Advance(magnitude)
     } else {
       Effect::Delay(magnitude)
+    }
+  }
+
+  /// Five one-row patterns with distinct pitches; each row lasts 125 ms.
+  fn song_with_distinct_patterns() -> AppState {
+    let mut state = minimal_song();
+    state.patterns[0].tracks.push(Track {
+      notes: vec![Some(pitched_note(0, 1, None))],
+    });
+    for index in 1..5 {
+      let mut pattern = state.patterns[0].clone();
+      pattern.title = format!("Pattern {index}");
+      pattern.tracks[0].notes[0] = Some(pitched_note(index, 1, None));
+      state.sequence.titles.push(pattern.title.clone());
+      state.patterns.push(pattern);
+    }
+    state.sequence.end_of_song = 4;
+    state
+  }
+
+  #[test]
+  fn loop_region_schedules_intro_and_early_notes_without_playing_the_outro() {
+    let mut state = song_with_distinct_patterns();
+    state.sequence.loop_region = Some((1, 2));
+    state.patterns[1].tracks[0].notes[0] = Some(pitched_note(1, 1, Some(-20)));
+    let now = Instant::now();
+    let mut player = Player::default();
+    let mut midi = RecordingMidiSink(Vec::new());
+    player.start(&state, &mut midi, now).unwrap();
+
+    // The loop-start note is advanced by 25 ms and sounds before the 375 ms wrap.
+    player
+      .tick(&state, &mut midi, now + Duration::from_millis(350))
+      .unwrap();
+    assert_eq!(
+      (player.state().sequence_index, player.state().row_index),
+      (2, 0)
+    );
+    assert_eq!(
+      midi.0,
+      vec![
+        vec![MIDI_PROGRAM_CHANGE, 1],
+        vec![MIDI_NOTE_ON, 36, 64],
+        vec![MIDI_NOTE_ON, 37, 64],
+        vec![MIDI_NOTE_ON, 38, 64],
+        vec![MIDI_NOTE_ON, 37, 64],
+      ]
+    );
+    player
+      .tick(&state, &mut midi, now + Duration::from_millis(625))
+      .unwrap();
+    assert_eq!(
+      (player.state().sequence_index, player.state().row_index),
+      (1, 0)
+    );
+    assert_eq!(player.state().time, Duration::from_millis(125));
+    assert_eq!(
+      &midi.0[5..],
+      &[vec![MIDI_NOTE_ON, 38, 64], vec![MIDI_NOTE_ON, 37, 64]]
+    );
+  }
+
+  #[test]
+  fn single_pattern_loop_waits_for_last_row_and_repeats_delayed_notes() {
+    let mut state = song_with_distinct_patterns();
+    state.sequence.loop_region = Some((4, 4));
+    state.sequence.focus_index = 4;
+    state.focus.row_index = 1;
+    state.patterns[4].num_rows = std::num::NonZero::new(2).unwrap();
+    state.patterns[4].tracks[0].notes = vec![
+      Some(pitched_note(4, 1, Some(40))),
+      Some(pitched_note(5, 1, None)),
+    ];
+    let now = Instant::now();
+    let mut player = Player::default();
+    let mut midi = RecordingMidiSink(Vec::new());
+    player.start(&state, &mut midi, now).unwrap();
+    // The 40% delay places the first-row note 50 ms after the wrap at 125 ms.
+    player
+      .tick(&state, &mut midi, now + Duration::from_millis(175))
+      .unwrap();
+    assert_eq!(
+      (player.state().sequence_index, player.state().row_index),
+      (4, 0)
+    );
+    assert_eq!(
+      midi.0,
+      vec![
+        vec![MIDI_PROGRAM_CHANGE, 1],
+        vec![MIDI_NOTE_ON, 41, 64],
+        vec![MIDI_NOTE_ON, 40, 64],
+      ]
+    );
+    player
+      .tick(&state, &mut midi, now + Duration::from_millis(425))
+      .unwrap();
+    assert_eq!(
+      (player.state().sequence_index, player.state().row_index),
+      (4, 0)
+    );
+    assert_eq!(
+      &midi.0[3..],
+      &[vec![MIDI_NOTE_ON, 41, 64], vec![MIDI_NOTE_ON, 40, 64]]
+    );
+  }
+
+  #[test]
+  fn starting_and_seeking_after_loop_region_play_to_song_end_before_looping() {
+    let mut state = song_with_distinct_patterns();
+    state.sequence.loop_region = Some((1, 2));
+    state.sequence.focus_index = 3;
+    let now = Instant::now();
+    let mut player = Player::default();
+    let mut midi = RecordingMidiSink(Vec::new());
+    player.start(&state, &mut midi, now).unwrap();
+    assert_eq!(
+      (player.state().sequence_index, player.state().row_index),
+      (3, 0)
+    );
+
+    // Starting at pattern 3 visits 3, 4, 0, 1, 2, then returns to 1.
+    player
+      .tick(&state, &mut midi, now + Duration::from_millis(625))
+      .unwrap();
+    assert_eq!(
+      (player.state().sequence_index, player.state().row_index),
+      (1, 0)
+    );
+    assert_eq!(
+      midi.0,
+      vec![
+        vec![MIDI_PROGRAM_CHANGE, 1],
+        vec![MIDI_NOTE_ON, 39, 64],
+        vec![MIDI_NOTE_ON, 40, 64],
+        vec![MIDI_NOTE_ON, 36, 64],
+        vec![MIDI_NOTE_ON, 37, 64],
+        vec![MIDI_NOTE_ON, 38, 64],
+        vec![MIDI_NOTE_ON, 37, 64],
+      ]
+    );
+
+    // Jump through pattern 2 to pattern 3, rebuilding the same initial path.
+    player
+      .next_pattern(&state, &mut midi, now + Duration::from_millis(650))
+      .unwrap();
+    player
+      .next_pattern(&state, &mut midi, now + Duration::from_millis(675))
+      .unwrap();
+    player
+      .tick(&state, &mut midi, now + Duration::from_millis(1_300))
+      .unwrap();
+    assert_eq!(
+      &midi.0[7..],
+      &[
+        vec![MIDI_NOTE_ON, 38, 64],
+        vec![MIDI_NOTE_ON, 39, 64],
+        vec![MIDI_NOTE_ON, 40, 64],
+        vec![MIDI_NOTE_ON, 36, 64],
+        vec![MIDI_NOTE_ON, 37, 64],
+        vec![MIDI_NOTE_ON, 38, 64],
+        vec![MIDI_NOTE_ON, 37, 64],
+      ]
+    );
+  }
+
+  #[test]
+  fn starting_inside_loop_repeats_only_the_selected_region() {
+    let mut state = song_with_distinct_patterns();
+    state.sequence.loop_region = Some((1, 2));
+    state.sequence.focus_index = 2;
+    let now = Instant::now();
+    let mut player = Player::default();
+    let mut midi = RecordingMidiSink(Vec::new());
+    player.start(&state, &mut midi, now).unwrap();
+    player
+      .tick(&state, &mut midi, now + Duration::from_millis(375))
+      .unwrap();
+    assert_eq!(
+      (player.state().sequence_index, player.state().row_index),
+      (1, 0)
+    );
+    assert_eq!(
+      midi.0,
+      vec![
+        vec![MIDI_PROGRAM_CHANGE, 1],
+        vec![MIDI_NOTE_ON, 38, 64],
+        vec![MIDI_NOTE_ON, 37, 64],
+        vec![MIDI_NOTE_ON, 38, 64],
+        vec![MIDI_NOTE_ON, 37, 64],
+      ]
+    );
+  }
+
+  #[test]
+  fn invalid_loop_regions_fail_to_start() {
+    let mut state = song_with_distinct_patterns();
+    for region in [(2, 1), (1, 5)] {
+      state.sequence.loop_region = Some(region);
+      let mut player = Player::default();
+      assert!(
+        player
+          .start(&state, &mut SilentMidiSink, Instant::now())
+          .is_err()
+      );
     }
   }
 
