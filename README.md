@@ -6,8 +6,6 @@ Hyjack is a program for creating and playing music. It runs in the terminal and 
 
 The UI is inspired by traditional [music trackers](https://en.wikipedia.org/wiki/Music_tracker), although it is not really a tracker under the surface. Playback relies on an external software synthesizer controlled via MIDI.
 
-**NOTE:** *Hyjack is currently a work in progress, and many features needed for a complete editing workflow are not yet implemented.*
-
 
 
 ## A front end for Hydrogen
@@ -20,7 +18,7 @@ My intended workflow is as follows:
   2. Enjoy live playback in Hydrogen via MIDI.
   3. When done: Convert the song to a Hydrogen song file and render an audio file in Hydrogen.
 
-(Step (3) is still future work.)
+Step (3) is still future work.
 
 
 
