@@ -43,6 +43,20 @@ Next, create a new song and load a drum kit. Adjust mixer settings as needed.
 
 
 
+## Terminal setup
+
+Hyjack is entirely based on keyboard input, and strives to make editing as smooth and efficient as possible.
+It uses some keyboard shortcuts that aren't available in traditional terminals, and full use of Hyjack requires a terminal that supports the [Kitty keyboard protocol](https://sw.kovidgoyal.net/kitty/keyboard-protocol/). The only such terminal that I have tried is [Kitty itself](https://sw.kovidgoyal.net/kitty/).
+
+### Kitty setup
+
+Hyjack works in the Kitty terminal as is. There is only one clashing keyboard mapping (i.e. a key combination that Kitty intercepts before Hyjack can see it). The clash can be resolved by disabling the mapping in Kitty when Hyjack is focused:
+
+```
+map --when-focus-on title:hyjack ctrl+shift+l no_op
+```
+
+
 ## Example
 
 Start Hydrogen and load the file [GMRockKit_template.h2song](./examples/GMRockKit_template.h2song). This is an empty song with the drum kit GMRockKit loaded.
