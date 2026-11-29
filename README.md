@@ -26,9 +26,14 @@ Step (3) is still future work.
 
 This section explains how to set up Hydrogen for use with Hyjack.
 
-Start by opening up Hydrogen's MIDI settings and check that a suitable input port is selected. The following settings have been tested to work well on Hydrogen 1.2.4 and 1.2.6 (Ubuntu 24.04).
+Start by opening up Hydrogen's MIDI settings and check that a suitable input port is selected. The following settings have been tested to work well on Hydrogen 1.2.4 to 1.2.7 (Ubuntu 24.04).
 
 ![](./images/h2_midi_settings.png)
+
+Note in particular:
+
+  * **Unchecked "Ignore note-off":** See [Note-off](#note-off) about why this is useful.
+  * **PROGRAM_CHANGE mapped to SELECT_INSTRUMENT:** This mapping is required for Hyjack playback using Hydrogen.
 
 You also need to ensure that the Input Mode is set to "Instrument". This setting is found in the Options menu.
 
