@@ -151,7 +151,7 @@ Instrument number, velocity and effect value can be set using the digit keys.
 
 Editing:
 
-  * `Delete` – Remove the current note, or remove its effect first if the effect column is focused
+  * `Delete` – Remove the current slot, or remove its effect first if the effect column is focused
   * `Enter` – Edit the focused pattern element. Enters a mode with the following controls:
       - `Up`/`Down` – Increase/decrease value of the focused element
       - `PgUp`/`PgDown` – Increase/decrease value by a larger amount
@@ -159,13 +159,16 @@ Editing:
       - `Enter`/`Esc` – Exit edit mode
       - `Ctrl+Enter` – Copy this note's attributes (octave, velocity and instrument) to the editor settings
 
-When effect column focused on existing note:
+When the effect column is focused:
 
   * `T` – Set a tempo effect to `T00` (100 BPM) in the effect column
   * `D` – Set a delay effect to `D00`
   * `E` – Set an advance effect to `E00`
   * Use digit keys to edit the value: 00–99 corresponds to 100–199 BPM for tempo,
     or 0–99% of the row duration for delay and advance
+
+Effects can be entered without a note. Tempo effects still apply; delay and advance have
+no playback effect until a note is added. Inserting a note preserves an effect-only slot's effect.
 
 Navigation:
 

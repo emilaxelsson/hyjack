@@ -16,7 +16,7 @@ use crate::state::editor_settings::EditorSettings;
 use crate::state::instruments::{InstrumentIndex, Instruments};
 use crate::state::name::normalize_and_validate_name;
 use crate::state::pattern::{
-  Effect, Focus, Note, Octave, Pattern, PatternBounds, PatternDefaults, Semitone, Track,
+  Effect, Focus, Note, Octave, Pattern, PatternBounds, PatternDefaults, Semitone, Slot, Track,
   TrackColumn, Velocity,
 };
 use crate::state::sequence::Sequence;
@@ -402,8 +402,8 @@ impl AppState {
     self.refocus_pattern();
   }
 
-  /// Set the note at the current pattern focus.
-  pub fn set_focused_note(&mut self, note: Note) {
+  /// Set the note at the current pattern focus, preserving any effect-only slot.
+  pub fn set_focused_note(&mut self, mut note: Note) {
     if self.focus.track_index >= self.track_titles.len() {
       return;
     }
@@ -413,6 +413,11 @@ impl AppState {
     };
     while pattern.tracks.len() <= self.focus.track_index {
       pattern.tracks.push(Track { notes: vec![] });
+    }
+    if let Some(Slot::OnlyEffect(effect)) =
+      pattern.get_slot(self.focus.row_index, self.focus.track_index)
+    {
+      note.effect = Some(effect);
     }
     pattern.set_note(self.focus.row_index, self.focus.track_index, note);
   }
@@ -446,25 +451,25 @@ impl AppState {
     let Some(pattern) = self.patterns.get_mut(pattern_index) else {
       return;
     };
-    let Some(mut note) = pattern.get_note(self.focus.row_index, self.focus.track_index) else {
+    let Some(mut slot) = pattern.get_slot(self.focus.row_index, self.focus.track_index) else {
       return;
     };
 
-    match self.focus.track_column {
-      TrackColumn::Note => {
+    match (&mut slot, self.focus.track_column) {
+      (Slot::Note(note), TrackColumn::Note) => {
         note.adjust((), increase, small_step);
       }
-      TrackColumn::Instrument => {
+      (Slot::Note(note), TrackColumn::Instrument) => {
         let max_instrument = self.instruments.max_index().unwrap_or(InstrumentIndex(0));
         note.instrument.adjust(max_instrument, increase, small_step);
       }
-      TrackColumn::Velocity => {
+      (Slot::Note(note), TrackColumn::Velocity) => {
         self
           .instruments
           .adjust_velocity(note.instrument, &mut note.velocity, increase, small_step);
       }
-      TrackColumn::Effect => {
-        if let Some(effect) = &mut note.effect {
+      (slot, TrackColumn::Effect) => {
+        if let Some(effect) = slot.effect_mut() {
           let value = effect.value_mut();
           let step = if small_step { 1 } else { 10 };
           let adjusted = if increase {
@@ -475,9 +480,10 @@ impl AppState {
           *value = TwoDigits::new(adjusted.min(99)).unwrap();
         }
       }
+      (Slot::OnlyEffect(_), _) => {}
     }
 
-    pattern.set_note(self.focus.row_index, self.focus.track_index, note);
+    pattern.set_slot(self.focus.row_index, self.focus.track_index, slot);
   }
 
   /// Set the value in the focused pattern column to its minimum or maximum.
@@ -486,33 +492,34 @@ impl AppState {
     let Some(pattern) = self.patterns.get_mut(pattern_index) else {
       return;
     };
-    let Some(mut note) = pattern.get_note(self.focus.row_index, self.focus.track_index) else {
+    let Some(mut slot) = pattern.get_slot(self.focus.row_index, self.focus.track_index) else {
       return;
     };
 
-    match self.focus.track_column {
-      TrackColumn::Note => {
+    match (&mut slot, self.focus.track_column) {
+      (Slot::Note(note), TrackColumn::Note) => {
         note.octave = Octave(if maximum { Note::MAX_OCTAVE } else { 0 });
         note.semitone = Semitone(if maximum { Note::MAX_SEMITONE } else { 0 });
       }
-      TrackColumn::Instrument => {
+      (Slot::Note(note), TrackColumn::Instrument) => {
         note.instrument = if maximum {
           self.instruments.max_index().unwrap_or(InstrumentIndex(0))
         } else {
           InstrumentIndex(0)
         };
       }
-      TrackColumn::Velocity => {
+      (Slot::Note(note), TrackColumn::Velocity) => {
         note.velocity = Velocity(if maximum { Velocity::MAX } else { 0 });
       }
-      TrackColumn::Effect => {
-        if let Some(effect) = &mut note.effect {
+      (slot, TrackColumn::Effect) => {
+        if let Some(effect) = slot.effect_mut() {
           *effect.value_mut() = TwoDigits::new(if maximum { 99 } else { 0 }).unwrap();
         }
       }
+      (Slot::OnlyEffect(_), _) => {}
     }
 
-    pattern.set_note(self.focus.row_index, self.focus.track_index, note);
+    pattern.set_slot(self.focus.row_index, self.focus.track_index, slot);
   }
 
   /// Set the instrument of the focused note from a digit typed in the pattern editor.
@@ -547,18 +554,39 @@ impl AppState {
     pattern.set_note(self.focus.row_index, self.focus.track_index, note);
   }
 
-  /// Replace the focused note's effect and start a fresh effect digit entry.
+  /// Replace the focused slot's effect and start a fresh effect digit entry.
   pub fn set_focused_note_effect(&mut self, effect: Option<Effect>) {
     self.effect_digit_entry = None;
+    if self.focus.track_index >= self.track_titles.len() {
+      return;
+    }
     let pattern_index = self.get_current_pattern_index();
     let Some(pattern) = self.patterns.get_mut(pattern_index) else {
       return;
     };
-    let Some(mut note) = pattern.get_note(self.focus.row_index, self.focus.track_index) else {
-      return;
-    };
-    note.effect = effect;
-    pattern.set_note(self.focus.row_index, self.focus.track_index, note);
+    match (
+      pattern.get_slot(self.focus.row_index, self.focus.track_index),
+      effect,
+    ) {
+      (Some(Slot::Note(mut note)), effect) => {
+        note.effect = effect;
+        pattern.set_note(self.focus.row_index, self.focus.track_index, note);
+      }
+      (_, Some(effect)) => {
+        while pattern.tracks.len() <= self.focus.track_index {
+          pattern.tracks.push(Track { notes: vec![] });
+        }
+        pattern.set_slot(
+          self.focus.row_index,
+          self.focus.track_index,
+          Slot::OnlyEffect(effect),
+        );
+      }
+      (Some(Slot::OnlyEffect(_)), None) => {
+        pattern.remove_note(self.focus.row_index, self.focus.track_index);
+      }
+      (None, None) => {}
+    }
   }
 
   /// Set the focused effect value from a digit typed in the pattern editor.
@@ -568,16 +596,16 @@ impl AppState {
     let Some(pattern) = self.patterns.get_mut(pattern_index) else {
       return;
     };
-    let Some(mut note) = pattern.get_note(self.focus.row_index, self.focus.track_index) else {
+    let Some(mut slot) = pattern.get_slot(self.focus.row_index, self.focus.track_index) else {
       return;
     };
-    let Some(effect) = &mut note.effect else {
+    let Some(effect) = slot.effect_mut() else {
       return;
     };
 
     let value = enter_digit(&mut self.effect_digit_entry, digit, now);
     *effect.value_mut() = TwoDigits::new(value).unwrap();
-    pattern.set_note(self.focus.row_index, self.focus.track_index, note);
+    pattern.set_slot(self.focus.row_index, self.focus.track_index, slot);
   }
 
   pub fn step_rows(&mut self) {
@@ -599,13 +627,13 @@ pub fn test_state() -> AppState {
     patterns: NonEmpty::new(Pattern {
       title: "Pattern".to_owned(),
       tracks: vec![Track {
-        notes: vec![Some(Note {
+        notes: vec![Some(Slot::Note(Note {
           octave: Octave(3),
           semitone: Semitone(0),
           instrument: InstrumentIndex(0),
           velocity: Velocity(50),
           effect: None,
-        })],
+        }))],
       }],
       num_rows: NonZero::new(1).unwrap(),
       rows_per_beat: NonZeroU8::new(4).unwrap(),
@@ -671,12 +699,14 @@ mod tests {
       std::process::id()
     ));
     let mut state = test_state();
-    let mut note_with_effect = state.patterns[0].tracks[0].notes[0].clone().unwrap();
+    let mut note_with_effect = state.patterns[0].get_note(0, 0).unwrap();
     note_with_effect.effect = Some(Effect::SetTempo(TwoDigits::new(99).unwrap()));
-    state.patterns[0].num_rows = NonZero::new(3).unwrap();
-    state.patterns[0].tracks[0]
-      .notes
-      .extend([None, Some(note_with_effect)]);
+    state.patterns[0].num_rows = NonZero::new(4).unwrap();
+    state.patterns[0].tracks[0].notes.extend([
+      None,
+      Some(Slot::Note(note_with_effect)),
+      Some(Slot::OnlyEffect(Effect::Delay(TwoDigits::new(35).unwrap()))),
+    ]);
 
     state.save_to_file(&path).unwrap();
     let json = std::fs::read_to_string(&path).unwrap();
@@ -687,14 +717,16 @@ mod tests {
       r#""notes": [
             {"octave":3, "semitone":0, "instrument":0, "velocity":50, "effect":null},
             null,
-            {"octave":3, "semitone":0, "instrument":0, "velocity":50, "effect":{"SetTempo":99}}
+            {"octave":3, "semitone":0, "instrument":0, "velocity":50, "effect":{"SetTempo":99}},
+            {"Delay":35}
           ]"#
     ));
     assert!(json.contains("\"pattern_defaults\": {\n"));
     let expected = serde_json::json!([
       {"octave": 3, "semitone": 0, "instrument": 0, "velocity": 50, "effect": null},
       null,
-      {"octave": 3, "semitone": 0, "instrument": 0, "velocity": 50, "effect": {"SetTempo": 99}}
+      {"octave": 3, "semitone": 0, "instrument": 0, "velocity": 50, "effect": {"SetTempo": 99}},
+      {"Delay": 35}
     ]);
     assert_eq!(
       serde_json::to_value(&loaded.patterns[0].tracks[0].notes).unwrap(),

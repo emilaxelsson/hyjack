@@ -8,7 +8,7 @@ use anyhow::{Result, bail};
 use midir::{MidiOutput, MidiOutputConnection};
 
 use crate::state::AppState;
-use crate::state::pattern::{Effect, Note, Pattern, midi_pitch_from_octave};
+use crate::state::pattern::{Effect, Note, Pattern, Slot, midi_pitch_from_octave};
 
 const MIDI_CHANNEL: u8 = 0;
 pub const MIDI_PROGRAM_CHANGE: u8 = 0xc0;
@@ -374,6 +374,7 @@ impl Playback {
           .get(event.track_index)
           .and_then(|track| track.notes.get(event.row_index))
           .and_then(Option::as_ref)
+          .and_then(Slot::note)
           .ok_or_else(|| anyhow::anyhow!("Scheduled note is missing from the song"))?;
         let event_index = scheduled.event_index;
         let next_cycle = scheduled.cycle + 1;
@@ -496,7 +497,7 @@ impl Timeline {
             .notes
             .get(row_index)
             .and_then(Option::as_ref)
-            .and_then(|note| note.effect)
+            .and_then(Slot::effect)
           {
             bpm = NonZeroU8::new(Effect::TEMPO_BASE + new_bpm.get()).unwrap();
           }
@@ -504,7 +505,12 @@ impl Timeline {
 
         let duration = row_duration(bpm, pattern.rows_per_beat);
         for (track_index, track) in pattern.tracks.iter().enumerate() {
-          if let Some(note) = track.notes.get(row_index).and_then(Option::as_ref) {
+          if let Some(note) = track
+            .notes
+            .get(row_index)
+            .and_then(Option::as_ref)
+            .and_then(Slot::note)
+          {
             let delay = match note.effect {
               Some(Effect::Delay(delay)) => i128::from(delay.get()),
               Some(Effect::Advance(delay)) => -i128::from(delay.get()),
@@ -640,11 +646,11 @@ mod tests {
     }
   }
 
-  fn pitched_note(semitone: u8, instrument: u8, delay: Option<i8>) -> Note {
+  fn pitched_note(semitone: u8, instrument: u8, delay: Option<i8>) -> Slot {
     let mut note = test_note(delay.map(delay_effect));
     note.semitone = Semitone(semitone);
     note.instrument = InstrumentIndex(instrument);
-    note
+    Slot::Note(note)
   }
 
   fn delay_effect(value: i8) -> Effect {
@@ -1422,7 +1428,7 @@ mod tests {
     state.patterns[0].tracks = effects
       .into_iter()
       .map(|effect| Track {
-        notes: vec![Some(test_note(effect))],
+        notes: vec![Some(Slot::Note(test_note(effect)))],
       })
       .collect();
 
@@ -1451,6 +1457,55 @@ mod tests {
   }
 
   #[test]
+  fn effect_only_tempo_changes_timing_without_scheduling_midi_notes() {
+    let mut state = minimal_song();
+    state.patterns[0].num_rows = std::num::NonZero::new(2).unwrap();
+    // The last tempo in track order wins (120 BPM, or 125 ms per row).
+    state.patterns[0].tracks = vec![
+      Track {
+        notes: vec![Some(Slot::OnlyEffect(Effect::SetTempo(
+          TwoDigits::new(0).unwrap(),
+        )))],
+      },
+      Track {
+        notes: vec![
+          Some(Slot::Note(test_note(Some(Effect::SetTempo(
+            TwoDigits::new(50).unwrap(),
+          ))))),
+          Some(Slot::OnlyEffect(Effect::Delay(TwoDigits::new(30).unwrap()))),
+        ],
+      },
+      Track {
+        notes: vec![
+          Some(Slot::OnlyEffect(Effect::SetTempo(
+            TwoDigits::new(20).unwrap(),
+          ))),
+          Some(Slot::OnlyEffect(Effect::Advance(
+            TwoDigits::new(30).unwrap(),
+          ))),
+        ],
+      },
+    ];
+    let timeline = Timeline::from_song(&state).unwrap();
+    assert_eq!(timeline.rows[0][0].duration, Duration::from_millis(125));
+    assert_eq!(timeline.rows[0][1].duration, Duration::from_millis(125));
+    assert_eq!(timeline.notes.len(), 1);
+    assert_eq!(timeline.notes[0].track_index, 1);
+    let mut midi = RecordingMidiSink(Vec::new());
+    let now = Instant::now();
+    let mut player = Player::default();
+    player.start(&state, &mut midi, now).unwrap();
+    // The second row contains delay and advance effects, but no notes to play.
+    player
+      .tick(&state, &mut midi, now + Duration::from_millis(125))
+      .unwrap();
+    assert_eq!(
+      midi.0,
+      vec![vec![MIDI_PROGRAM_CHANGE, 0], vec![MIDI_NOTE_ON, 36, 64]]
+    );
+  }
+
+  #[test]
   fn timeline_schedules_delays_in_single_percent_increments() {
     let mut state = minimal_song();
     state.patterns[0].tracks = [
@@ -1463,7 +1518,7 @@ mod tests {
     ]
     .into_iter()
     .map(|effect| Track {
-      notes: vec![Some(test_note(Some(effect)))],
+      notes: vec![Some(Slot::Note(test_note(Some(effect))))],
     })
     .collect();
 
@@ -1494,16 +1549,20 @@ mod tests {
     state.patterns[0].num_rows = std::num::NonZero::new(3).unwrap();
     state.patterns[0].rows_per_beat = NonZeroU8::new(16).unwrap();
     state.patterns[0].tracks.push(Track {
-      notes: vec![Some(test_note(None)), None, Some(test_note(None))],
+      notes: vec![
+        Some(Slot::Note(test_note(None))),
+        None,
+        Some(Slot::Note(test_note(None))),
+      ],
     });
 
     let mut long_pattern = state.patterns[0].clone();
     long_pattern.title = "Long".to_owned();
     long_pattern.num_rows = std::num::NonZero::new(1).unwrap();
     long_pattern.rows_per_beat = NonZeroU8::new(1).unwrap();
-    long_pattern.tracks[0].notes = vec![Some(test_note(Some(Effect::Advance(
+    long_pattern.tracks[0].notes = vec![Some(Slot::Note(test_note(Some(Effect::Advance(
       TwoDigits::new(90).unwrap(),
-    ))))];
+    )))))];
     state.patterns.push(long_pattern);
     state.sequence.titles.push("Long".to_owned());
     state.sequence.titles.push("Pattern".to_owned());
@@ -1697,13 +1756,13 @@ mod tests {
   fn minimal_one_track_one_note_song_plays_loops_and_stops() {
     let mut state = minimal_song();
     state.patterns[0].tracks.push(Track {
-      notes: vec![Some(Note {
+      notes: vec![Some(Slot::Note(Note {
         octave: Octave(3),
         semitone: Semitone(4),
         instrument: InstrumentIndex(2),
         velocity: Velocity(80),
         effect: None,
-      })],
+      }))],
     });
     let now = Instant::now();
     let mut midi = RecordingMidiSink(Vec::new());
@@ -1770,13 +1829,13 @@ mod tests {
   fn playback_sends_note_off_for_zero_velocity_without_changing_program() {
     let mut state = minimal_song();
     state.patterns[0].tracks.push(Track {
-      notes: vec![Some(Note {
+      notes: vec![Some(Slot::Note(Note {
         octave: Octave(3),
         semitone: Semitone(4),
         instrument: InstrumentIndex(2),
         velocity: Velocity(0),
         effect: None,
-      })],
+      }))],
     });
     let mut midi = RecordingMidiSink(Vec::new());
     let mut player = Player::default();
@@ -1846,14 +1905,11 @@ mod tests {
   fn tempo_effect_boundaries_set_bpm_from_100_to_199() {
     let mut state = minimal_song();
     state.patterns[0].tracks.push(Track {
-      notes: vec![Some(test_note(None))],
+      notes: vec![Some(Slot::Note(test_note(None)))],
     });
 
     for (value, bpm) in [(0, 100), (99, 199)] {
-      state.patterns[0].tracks[0].notes[0]
-        .as_mut()
-        .unwrap()
-        .effect = Some(Effect::SetTempo(TwoDigits::new(value).unwrap()));
+      state.set_focused_note_effect(Some(Effect::SetTempo(TwoDigits::new(value).unwrap())));
       let timeline = Timeline::from_song(&state).unwrap();
       assert_eq!(
         timeline.rows[0][0].duration,

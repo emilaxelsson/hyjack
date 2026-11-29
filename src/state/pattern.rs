@@ -68,6 +68,36 @@ pub struct Note {
   pub effect: Option<Effect>,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Slot {
+  Note(Note),
+  OnlyEffect(Effect),
+}
+
+impl Slot {
+  pub fn note(&self) -> Option<&Note> {
+    match self {
+      Self::Note(note) => Some(note),
+      Self::OnlyEffect(_) => None,
+    }
+  }
+
+  pub fn effect(&self) -> Option<Effect> {
+    match self {
+      Self::Note(note) => note.effect,
+      Self::OnlyEffect(effect) => Some(*effect),
+    }
+  }
+
+  pub fn effect_mut(&mut self) -> Option<&mut Effect> {
+    match self {
+      Self::Note(note) => note.effect.as_mut(),
+      Self::OnlyEffect(effect) => Some(effect),
+    }
+  }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Effect {
   /// Set the tempo to 100 BPM plus the stored value.
@@ -141,10 +171,10 @@ impl Adjustable for Note {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Track {
   #[serde(serialize_with = "serialize_notes")]
-  pub notes: Vec<Option<Note>>,
+  pub notes: Vec<Option<Slot>>,
 }
 
-fn serialize_notes<S>(notes: &[Option<Note>], serializer: S) -> Result<S::Ok, S::Error>
+fn serialize_notes<S>(notes: &[Option<Slot>], serializer: S) -> Result<S::Ok, S::Error>
 where
   S: Serializer,
 {
@@ -223,6 +253,10 @@ impl Default for Focus {
 
 impl Pattern {
   pub fn get_note(&self, row_index: usize, track_index: usize) -> Option<Note> {
+    self.get_slot(row_index, track_index)?.note().cloned()
+  }
+
+  pub fn get_slot(&self, row_index: usize, track_index: usize) -> Option<Slot> {
     if row_index >= self.num_rows.get() || track_index >= self.tracks.len() {
       return None;
     }
@@ -231,6 +265,10 @@ impl Pattern {
   }
 
   pub fn set_note(&mut self, row_index: usize, track_index: usize, note: Note) {
+    self.set_slot(row_index, track_index, Slot::Note(note));
+  }
+
+  pub fn set_slot(&mut self, row_index: usize, track_index: usize, slot: Slot) {
     if row_index >= self.num_rows.get() || track_index >= self.tracks.len() {
       return;
     }
@@ -238,7 +276,7 @@ impl Pattern {
     while track.notes.len() <= row_index {
       track.notes.push(None);
     }
-    track.notes[row_index] = Some(note);
+    track.notes[row_index] = Some(slot);
   }
 
   pub fn remove_note(&mut self, row_index: usize, track_index: usize) {
@@ -363,7 +401,7 @@ pub fn midi_pitch_from_octave(octave: Octave, semitone: Semitone) -> u8 {
 
 #[cfg(test)]
 mod effect_tests {
-  use super::{Effect, Note, TwoDigits};
+  use super::{Effect, Note, Slot, TwoDigits};
 
   #[test]
   fn two_digit_effects_json_round_trip() {
@@ -395,6 +433,24 @@ mod effect_tests {
         let json = format!(r#"{{"{name}":{value}}}"#);
         assert!(serde_json::from_str::<Effect>(&json).is_err(), "{json}");
       }
+    }
+  }
+
+  #[test]
+  fn effect_only_slots_round_trip_and_reject_invalid_values() {
+    for (name, effect) in [
+      ("SetTempo", Effect::SetTempo(TwoDigits::new(99).unwrap())),
+      ("Delay", Effect::Delay(TwoDigits::new(99).unwrap())),
+      ("Advance", Effect::Advance(TwoDigits::new(99).unwrap())),
+    ] {
+      let json = serde_json::json!({ (name): 99 });
+      let slot = Slot::OnlyEffect(effect);
+      assert_eq!(serde_json::to_value(slot).unwrap(), json);
+      assert!(matches!(
+        serde_json::from_value::<Slot>(json).unwrap(),
+        Slot::OnlyEffect(value) if value == effect
+      ));
+      assert!(serde_json::from_value::<Slot>(serde_json::json!({ (name): 100 })).is_err());
     }
   }
 

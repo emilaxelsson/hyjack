@@ -331,8 +331,8 @@ fn handle_edit_pattern_event(
       let has_focused_effect = state.focus.track_column == TrackColumn::Effect
         && state
           .get_current_pattern()
-          .get_note(state.focus.row_index, state.focus.track_index)
-          .is_some_and(|note| note.effect.is_some());
+          .get_slot(state.focus.row_index, state.focus.track_index)
+          .is_some_and(|slot| slot.effect().is_some());
       if has_focused_effect {
         state.set_focused_note_effect(None);
       } else {
@@ -375,11 +375,7 @@ fn handle_edit_pattern_event(
     KeyCode::Char(ch)
       if state.focus.track_column == TrackColumn::Effect
         && matches!(ch.to_ascii_lowercase(), 't' | 'd' | 'e')
-        && can_type_note(key.modifiers)
-        && state
-          .get_current_pattern()
-          .get_note(state.focus.row_index, state.focus.track_index)
-          .is_some() =>
+        && can_type_note(key.modifiers) =>
     {
       let value = TwoDigits::new(0).unwrap();
       let effect = match ch.to_ascii_lowercase() {
@@ -453,7 +449,7 @@ mod tests {
   use super::*;
   use crate::player::{MIDI_NOTE_ON, MIDI_PROGRAM_CHANGE, SilentMidiSink};
   use crate::state::minimal_song;
-  use crate::state::pattern::{Effect, Note, Octave, Track, TrackColumn, Velocity};
+  use crate::state::pattern::{Effect, Note, Octave, Slot, Track, TrackColumn, Velocity};
 
   struct RecordingMidiSink(Vec<Vec<u8>>);
 
@@ -527,8 +523,8 @@ mod tests {
   /// reveal whether MIDI scheduling follows the player position after a jump.
   fn navigation_song() -> AppState {
     let mut state = minimal_song();
-    let mut note = crate::state::test_state().patterns[0].tracks[0].notes[0]
-      .clone()
+    let mut note = crate::state::test_state().patterns[0]
+      .get_note(0, 0)
       .unwrap();
     state.patterns[0].num_rows = std::num::NonZero::new(2).unwrap();
     let template = state.patterns[0].clone();
@@ -539,7 +535,7 @@ mod tests {
       let first_note = note.clone();
       note.semitone.0 += 1;
       pattern.tracks.push(Track {
-        notes: vec![Some(first_note), Some(note.clone())],
+        notes: vec![Some(Slot::Note(first_note)), Some(Slot::Note(note.clone()))],
       });
       if sequence_index == 0 {
         state.patterns[0] = pattern;
@@ -1055,12 +1051,12 @@ mod tests {
   #[test]
   fn playback_deadlines_are_processed_during_continuous_input() {
     let mut state = minimal_song();
-    let mut note = crate::state::test_state().patterns[0].tracks[0].notes[0]
-      .clone()
+    let mut note = crate::state::test_state().patterns[0]
+      .get_note(0, 0)
       .unwrap();
     note.effect = Some(Effect::Delay(TwoDigits::new(90).unwrap()));
     state.patterns[0].tracks.push(Track {
-      notes: vec![Some(note)],
+      notes: vec![Some(Slot::Note(note))],
     });
     let start = Instant::now();
     let mut player = Player::default();
@@ -1651,8 +1647,15 @@ mod tests {
   }
 
   #[test]
-  fn effect_keys_insert_notes_in_empty_cells() {
-    for (ch, semitone) in [('t', 6), ('T', 6), ('d', 4), ('D', 4), ('e', 3), ('E', 3)] {
+  fn effect_keys_insert_effects_in_empty_cells() {
+    for (ch, effect) in [
+      ('t', Effect::SetTempo(TwoDigits::new(0).unwrap())),
+      ('T', Effect::SetTempo(TwoDigits::new(0).unwrap())),
+      ('d', Effect::Delay(TwoDigits::new(0).unwrap())),
+      ('D', Effect::Delay(TwoDigits::new(0).unwrap())),
+      ('e', Effect::Advance(TwoDigits::new(0).unwrap())),
+      ('E', Effect::Advance(TwoDigits::new(0).unwrap())),
+    ] {
       for (stored_track, virtual_track) in [(false, false), (true, false), (true, true)] {
         let mut state = minimal_song();
         state.patterns[0].num_rows = std::num::NonZeroUsize::new(4).unwrap();
@@ -1680,25 +1683,109 @@ mod tests {
         .unwrap();
 
         assert!(result.handled);
-        let note = state
+        let slot = state
           .get_current_pattern()
-          .get_note(0, track_index)
+          .get_slot(0, track_index)
           .unwrap();
-        assert_eq!(note.semitone, Semitone(semitone));
-        assert_eq!(note.octave, state.editor_settings.octave);
-        assert_eq!(note.instrument, state.editor_settings.instrument);
-        assert_eq!(note.velocity, Velocity(70));
-        assert_eq!(note.effect, None);
-        assert_eq!(state.focus.row_index, 2);
+        assert!(matches!(slot, Slot::OnlyEffect(_)));
+        assert_eq!(slot.effect(), Some(effect));
+        assert_eq!(state.focus.row_index, 0);
         assert_eq!(state.focus.track_column, TrackColumn::Effect);
-        assert_eq!(
-          midi.0,
-          vec![
-            vec![MIDI_PROGRAM_CHANGE, note.instrument.0],
-            vec![MIDI_NOTE_ON, 36 + semitone, note.midi_velocity()],
-          ]
-        );
+        assert!(midi.0.is_empty());
       }
+    }
+  }
+
+  #[test]
+  fn effect_only_slot_can_be_edited_and_combined_with_a_note() {
+    let mut state = minimal_song();
+    state.focus.track_column = TrackColumn::Effect;
+    let mut scroll = ScrollViewState::default();
+    let mut midi = RecordingMidiSink(Vec::new());
+    let player = Player::default();
+    for ch in ['d', '3', '0'] {
+      handle_edit_pattern_event(
+        &mut state,
+        &mut scroll,
+        &player,
+        &mut midi,
+        KeyEvent::from(KeyCode::Char(ch)),
+      )
+      .unwrap();
+    }
+    assert_eq!(
+      state.get_current_pattern().get_slot(0, 0).unwrap().effect(),
+      Some(Effect::Delay(TwoDigits::new(30).unwrap()))
+    );
+    handle_edit_pattern_element_event(&mut state, KeyEvent::from(KeyCode::Up));
+    assert_eq!(
+      state.get_current_pattern().get_slot(0, 0).unwrap().effect(),
+      Some(Effect::Delay(TwoDigits::new(31).unwrap()))
+    );
+    handle_edit_pattern_element_event(&mut state, KeyEvent::from(KeyCode::End));
+    assert_eq!(
+      state.get_current_pattern().get_slot(0, 0).unwrap().effect(),
+      Some(Effect::Delay(TwoDigits::new(99).unwrap()))
+    );
+    state.focus.track_column = TrackColumn::Note;
+    handle_edit_pattern_event(
+      &mut state,
+      &mut scroll,
+      &player,
+      &mut midi,
+      KeyEvent::from(KeyCode::Char('a')),
+    )
+    .unwrap();
+    assert_eq!(
+      state.get_current_pattern().get_note(0, 0).unwrap().effect,
+      Some(Effect::Delay(TwoDigits::new(99).unwrap()))
+    );
+    assert_eq!(midi.0.len(), 2);
+  }
+
+  #[test]
+  fn changing_effect_kind_on_effect_only_slot_resets_digit_entry() {
+    let mut state = minimal_song();
+    state.focus.track_column = TrackColumn::Effect;
+    let mut scroll = ScrollViewState::default();
+    for ch in ['d', '5', 't', '3'] {
+      handle_edit_pattern_event(
+        &mut state,
+        &mut scroll,
+        &Player::default(),
+        &mut SilentMidiSink,
+        KeyEvent::from(KeyCode::Char(ch)),
+      )
+      .unwrap();
+    }
+    let slot = state.get_current_pattern().get_slot(0, 0).unwrap();
+    assert!(matches!(slot, Slot::OnlyEffect(_)));
+    assert_eq!(
+      slot.effect(),
+      Some(Effect::SetTempo(TwoDigits::new(3).unwrap()))
+    );
+  }
+
+  #[test]
+  fn deleting_effect_only_slot_clears_it_from_any_column() {
+    for column in [
+      TrackColumn::Note,
+      TrackColumn::Instrument,
+      TrackColumn::Velocity,
+      TrackColumn::Effect,
+    ] {
+      let mut state = minimal_song();
+      state.set_focused_note_effect(Some(Effect::SetTempo(TwoDigits::new(20).unwrap())));
+      state.focus.track_column = column;
+      handle_edit_pattern_event(
+        &mut state,
+        &mut ScrollViewState::default(),
+        &Player::default(),
+        &mut SilentMidiSink,
+        KeyEvent::from(KeyCode::Delete),
+      )
+      .unwrap();
+      assert!(state.get_current_pattern().get_slot(0, 0).is_none());
     }
   }
 

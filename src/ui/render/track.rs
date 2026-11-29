@@ -4,7 +4,7 @@ use ratatui::layout::{Offset, Position, Rect, Size};
 use ratatui::widgets::{Block, Paragraph};
 use tui_scrollview::{ScrollView, ScrollViewState, ScrollbarVisibility};
 
-use crate::state::pattern::{Effect, Note, Octave, Pattern, Semitone, Track, TrackColumn};
+use crate::state::pattern::{Effect, Octave, Pattern, Semitone, Slot, Track, TrackColumn};
 use crate::ui::common::rect_from_origin;
 use crate::ui::render::style::{
   ELEMENT_EDITING_FOCUSED_ROW_STYLE, FOCUSED_ROW_STYLE, INACTIVE_FOCUSED_ROW_STYLE,
@@ -21,21 +21,24 @@ fn tracker_note_text(octave: Octave, semitone: Semitone) -> String {
   format!("{}{}", name, octave.0)
 }
 
-fn note_cell_text(note: &Option<Note>) -> String {
-  if let Some(note) = note {
-    let effect = match note.effect {
+fn note_cell_text(slot: &Option<Slot>) -> String {
+  if let Some(slot) = slot {
+    let effect = match slot.effect() {
       Some(Effect::SetTempo(tempo)) => format!("T{:02}", tempo.get()),
       Some(Effect::Delay(delay)) => format!("D{:02}", delay.get()),
       Some(Effect::Advance(advance)) => format!("E{:02}", advance.get()),
       None => "···".to_owned(),
     };
-    format!(
-      "{} {:02} v{:02}  {}",
-      tracker_note_text(note.octave, note.semitone),
-      note.instrument.0,
-      note.velocity.0,
-      effect,
-    )
+    let note = match slot.note() {
+      Some(note) => format!(
+        "{} {:02} v{:02}",
+        tracker_note_text(note.octave, note.semitone),
+        note.instrument.0,
+        note.velocity.0,
+      ),
+      None => "··· ··  ··".to_owned(),
+    };
+    format!("{note}  {effect}")
   } else {
     "··· ··  ··  ···".to_string()
   }
@@ -190,13 +193,24 @@ mod tests {
       for value in [0, 3, 20, 99] {
         note.effect = Some(constructor(TwoDigits::new(value).unwrap()));
         assert_eq!(
-          note_cell_text(&Some(note.clone())),
+          note_cell_text(&Some(Slot::Note(note.clone()))),
           format!("C-3 00 v50  {prefix}{value:02}")
         );
       }
     }
     note.effect = None;
-    assert_eq!(note_cell_text(&Some(note)), "C-3 00 v50  ···");
+    assert_eq!(note_cell_text(&Some(Slot::Note(note))), "C-3 00 v50  ···");
     assert_eq!(note_cell_text(&None), "··· ··  ··  ···");
+    for (constructor, prefix) in [
+      (Effect::SetTempo as fn(TwoDigits) -> Effect, 'T'),
+      (Effect::Delay, 'D'),
+      (Effect::Advance, 'E'),
+    ] {
+      let slot = Slot::OnlyEffect(constructor(TwoDigits::new(35).unwrap()));
+      assert_eq!(
+        note_cell_text(&Some(slot)),
+        format!("··· ··  ··  {prefix}35")
+      );
+    }
   }
 }
