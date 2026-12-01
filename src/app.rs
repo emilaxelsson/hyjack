@@ -327,13 +327,12 @@ fn handle_edit_pattern_event(
       viewport_sync = ViewportSync::PatternAndSequence;
       handled = true;
     }
+    KeyCode::Delete if key.modifiers == KeyModifiers::CONTROL => {
+      state.clear_focused_slot();
+      handled = true;
+    }
     KeyCode::Delete => {
-      let has_focused_effect = state.focus.track_column == TrackColumn::Effect
-        && state
-          .get_current_pattern()
-          .get_slot(state.focus.row_index, state.focus.track_index)
-          .is_some_and(|slot| slot.effect().is_some());
-      if has_focused_effect {
+      if state.focus.track_column == TrackColumn::Effect {
         state.set_focused_note_effect(None);
       } else {
         state.remove_focused_note();
@@ -458,6 +457,25 @@ mod tests {
       self.0.push(message.to_vec());
       Ok(())
     }
+  }
+
+  fn edit_pattern_key(state: &mut AppState, key: KeyEvent) {
+    handle_edit_pattern_event(
+      state,
+      &mut ScrollViewState::default(),
+      &Player::default(),
+      &mut SilentMidiSink,
+      key,
+    )
+    .unwrap();
+  }
+
+  fn example_effects() -> [Effect; 3] {
+    [
+      Effect::SetTempo(TwoDigits::new(20).unwrap()),
+      Effect::Delay(TwoDigits::new(3).unwrap()),
+      Effect::Advance(TwoDigits::new(3).unwrap()),
+    ]
   }
 
   struct FailingMidiSink;
@@ -1540,28 +1558,14 @@ mod tests {
   }
 
   #[test]
-  fn delete_clears_effect_before_removing_note_only_in_effect_column() {
-    for effect in [
-      Effect::SetTempo(TwoDigits::new(20).unwrap()),
-      Effect::Delay(TwoDigits::new(3).unwrap()),
-      Effect::Advance(TwoDigits::new(3).unwrap()),
-    ] {
+  fn delete_in_effect_column_removes_only_the_effect() {
+    for effect in example_effects() {
       let mut state = crate::state::test_state();
       state.focus.track_column = TrackColumn::Effect;
       state.set_focused_note_effect(Some(effect));
       let original = state.get_current_pattern().get_note(0, 0).unwrap();
-      let mut scroll = ScrollViewState::default();
-      let player = Player::default();
-      let mut midi = SilentMidiSink;
 
-      handle_edit_pattern_event(
-        &mut state,
-        &mut scroll,
-        &player,
-        &mut midi,
-        KeyEvent::from(KeyCode::Delete),
-      )
-      .unwrap();
+      edit_pattern_key(&mut state, KeyEvent::from(KeyCode::Delete));
       let note = state.get_current_pattern().get_note(0, 0).unwrap();
       assert_eq!(note.effect, None);
       assert_eq!(note.octave, original.octave);
@@ -1570,47 +1574,53 @@ mod tests {
       assert_eq!(note.velocity, original.velocity);
       assert_eq!(state.focus.row_index, 0);
 
-      handle_edit_pattern_event(
-        &mut state,
-        &mut scroll,
-        &player,
-        &mut midi,
-        KeyEvent::from(KeyCode::Char('4')),
-      )
-      .unwrap();
+      edit_pattern_key(&mut state, KeyEvent::from(KeyCode::Char('4')));
       assert_eq!(
         state.get_current_pattern().get_note(0, 0).unwrap().effect,
         None
       );
 
-      handle_edit_pattern_event(
-        &mut state,
-        &mut scroll,
-        &player,
-        &mut midi,
-        KeyEvent::from(KeyCode::Delete),
-      )
-      .unwrap();
-      assert!(state.get_current_pattern().get_note(0, 0).is_none());
+      edit_pattern_key(&mut state, KeyEvent::from(KeyCode::Delete));
+      assert!(state.get_current_pattern().get_note(0, 0).is_some());
     }
+  }
 
+  #[test]
+  fn delete_note_preserves_each_effect_in_non_effect_columns() {
     for column in [
       TrackColumn::Note,
       TrackColumn::Instrument,
       TrackColumn::Velocity,
     ] {
-      let mut state = crate::state::test_state();
-      state.focus.track_column = column;
-      state.set_focused_note_effect(Some(Effect::SetTempo(TwoDigits::new(20).unwrap())));
-      handle_edit_pattern_event(
-        &mut state,
-        &mut ScrollViewState::default(),
-        &Player::default(),
-        &mut SilentMidiSink,
-        KeyEvent::from(KeyCode::Delete),
-      )
-      .unwrap();
-      assert!(state.get_current_pattern().get_note(0, 0).is_none());
+      for effect in example_effects() {
+        let mut state = crate::state::test_state();
+        state.focus.track_column = column;
+        state.set_focused_note_effect(Some(effect));
+        edit_pattern_key(&mut state, KeyEvent::from(KeyCode::Delete));
+        let slot = state.get_current_pattern().get_slot(0, 0).unwrap();
+        assert!(matches!(slot, Slot::OnlyEffect(_)));
+        assert_eq!(slot.effect(), Some(effect));
+      }
+    }
+  }
+
+  #[test]
+  fn replacing_a_note_preserves_each_effect() {
+    for column in [
+      TrackColumn::Note,
+      TrackColumn::Instrument,
+      TrackColumn::Velocity,
+      TrackColumn::Effect,
+    ] {
+      for effect in example_effects() {
+        let mut state = crate::state::test_state();
+        state.focus.track_column = column;
+        state.set_focused_note_effect(Some(effect));
+        edit_pattern_key(&mut state, KeyEvent::from(KeyCode::Char('s')));
+        let note = state.get_current_pattern().get_note(0, 0).unwrap();
+        assert_eq!(note.semitone, Semitone(2));
+        assert_eq!(note.effect, Some(effect));
+      }
     }
   }
 
@@ -1767,25 +1777,55 @@ mod tests {
   }
 
   #[test]
-  fn deleting_effect_only_slot_clears_it_from_any_column() {
+  fn delete_in_non_effect_columns_leaves_effect_only_slots_unchanged() {
+    for column in [
+      TrackColumn::Note,
+      TrackColumn::Instrument,
+      TrackColumn::Velocity,
+    ] {
+      for effect in example_effects() {
+        let mut state = minimal_song();
+        state.set_focused_note_effect(Some(effect));
+        state.focus.track_column = column;
+        edit_pattern_key(&mut state, KeyEvent::from(KeyCode::Delete));
+        let slot = state.get_current_pattern().get_slot(0, 0).unwrap();
+        assert!(matches!(slot, Slot::OnlyEffect(_)));
+        assert_eq!(slot.effect(), Some(effect));
+      }
+    }
+  }
+
+  #[test]
+  fn delete_in_effect_column_clears_effect_only_slot() {
+    let mut state = minimal_song();
+    state.set_focused_note_effect(Some(Effect::Delay(TwoDigits::new(20).unwrap())));
+    state.focus.track_column = TrackColumn::Effect;
+    edit_pattern_key(&mut state, KeyEvent::from(KeyCode::Delete));
+    assert!(state.get_current_pattern().get_slot(0, 0).is_none());
+  }
+
+  #[test]
+  fn ctrl_delete_clears_entire_slot_from_any_column() {
     for column in [
       TrackColumn::Note,
       TrackColumn::Instrument,
       TrackColumn::Velocity,
       TrackColumn::Effect,
     ] {
-      let mut state = minimal_song();
-      state.set_focused_note_effect(Some(Effect::SetTempo(TwoDigits::new(20).unwrap())));
-      state.focus.track_column = column;
-      handle_edit_pattern_event(
-        &mut state,
-        &mut ScrollViewState::default(),
-        &Player::default(),
-        &mut SilentMidiSink,
-        KeyEvent::from(KeyCode::Delete),
-      )
-      .unwrap();
-      assert!(state.get_current_pattern().get_slot(0, 0).is_none());
+      for has_note in [false, true] {
+        let mut state = if has_note {
+          crate::state::test_state()
+        } else {
+          minimal_song()
+        };
+        state.set_focused_note_effect(Some(Effect::Delay(TwoDigits::new(20).unwrap())));
+        state.focus.track_column = column;
+        edit_pattern_key(
+          &mut state,
+          KeyEvent::new(KeyCode::Delete, KeyModifiers::CONTROL),
+        );
+        assert!(state.get_current_pattern().get_slot(0, 0).is_none());
+      }
     }
   }
 

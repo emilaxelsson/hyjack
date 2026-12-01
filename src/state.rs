@@ -402,7 +402,7 @@ impl AppState {
     self.refocus_pattern();
   }
 
-  /// Set the note at the current pattern focus, preserving any effect-only slot.
+  /// Set the note at the current pattern focus, preserving an existing effect.
   pub fn set_focused_note(&mut self, mut note: Note) {
     if self.focus.track_index >= self.track_titles.len() {
       return;
@@ -414,8 +414,9 @@ impl AppState {
     while pattern.tracks.len() <= self.focus.track_index {
       pattern.tracks.push(Track { notes: vec![] });
     }
-    if let Some(Slot::OnlyEffect(effect)) =
-      pattern.get_slot(self.focus.row_index, self.focus.track_index)
+    if let Some(effect) = pattern
+      .get_slot(self.focus.row_index, self.focus.track_index)
+      .and_then(|slot| slot.effect())
     {
       note.effect = Some(effect);
     }
@@ -436,8 +437,27 @@ impl AppState {
     self.editor_settings.instrument = note.instrument;
   }
 
-  /// Remove the note at the current pattern focus.
+  /// Remove the focused note while preserving its effect.
   pub fn remove_focused_note(&mut self) {
+    let pattern_index = self.get_current_pattern_index();
+    let Some(pattern) = self.patterns.get_mut(pattern_index) else {
+      return;
+    };
+    match pattern.get_slot(self.focus.row_index, self.focus.track_index) {
+      Some(Slot::Note(note)) => match note.effect {
+        Some(effect) => pattern.set_slot(
+          self.focus.row_index,
+          self.focus.track_index,
+          Slot::OnlyEffect(effect),
+        ),
+        None => pattern.remove_note(self.focus.row_index, self.focus.track_index),
+      },
+      Some(Slot::OnlyEffect(_)) | None => {}
+    }
+  }
+
+  /// Remove the entire slot at the current pattern focus.
+  pub fn clear_focused_slot(&mut self) {
     let pattern_index = self.get_current_pattern_index();
     let Some(pattern) = self.patterns.get_mut(pattern_index) else {
       return;

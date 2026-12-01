@@ -151,7 +151,8 @@ Instrument number, velocity and effect value can be set using the digit keys.
 
 Editing:
 
-  * `Delete` – Remove the current slot, or remove its effect first if the effect column is focused
+  * `Delete` – Remove the current note while keeping its effect, or remove only the effect if the effect column is focused
+  * `Ctrl+Delete` – Remove the entire slot, including its effect
   * `Enter` – Edit the focused pattern element. Enters a mode with the following controls:
       - `Up`/`Down` – Increase/decrease value of the focused element
       - `PgUp`/`PgDown` – Increase/decrease value by a larger amount
@@ -168,7 +169,7 @@ When the effect column is focused:
     or 0–99% of the row duration for delay and advance
 
 Effects can be entered without a note. Tempo effects still apply; delay and advance have
-no playback effect until a note is added. Inserting a note preserves an effect-only slot's effect.
+no playback effect until a note is added. Inserting or replacing a note preserves any existing effect.
 
 Navigation:
 
