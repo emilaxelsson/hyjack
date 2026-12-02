@@ -16,7 +16,7 @@ My intended workflow is as follows:
 
   1. Edit drum (and bass) patterns in Hyjack.
   2. Enjoy live playback in Hydrogen via MIDI.
-  3. When done: Convert the song to a Hydrogen song file and render an audio file in Hydrogen.
+  3. When done, convert the song to a Hydrogen song file and render an audio file in Hydrogen.
 
 Step (3) is still future work.
 
@@ -32,8 +32,8 @@ Start by opening up Hydrogen's MIDI settings and check that a suitable input por
 
 Note in particular:
 
-  * **Unchecked "Ignore note-off":** See [Note-off](#note-off) about why this is useful.
-  * **PROGRAM_CHANGE mapped to SELECT_INSTRUMENT:** This mapping is required for Hyjack playback using Hydrogen.
+  * **PROGRAM_CHANGE mapped to SELECT_INSTRUMENT:** This mapping is required so that Hyjack can select different instruments during playback.
+  * **Unchecked "Ignore note-off":** See [Note-off](#note-off) about why this is useful for playback with Hyjack.
 
 You also need to ensure that the Input Mode is set to "Instrument". This setting is found in the Options menu.
 
