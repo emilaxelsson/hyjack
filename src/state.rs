@@ -124,9 +124,28 @@ impl AppState {
   pub fn save_to_file(&mut self, path: &Path) -> Result<()> {
     self.prune_empty_tracks();
     self.prune_empty_notes();
+    self.snap_note_velocities();
     let json = serde_json::to_string_pretty(self)?;
     std::fs::write(path, json)?;
     Ok(())
+  }
+
+  fn snap_note_velocities(&mut self) {
+    for pattern in self.patterns.iter_mut() {
+      for track in &mut pattern.tracks {
+        for slot in track.notes.iter_mut().flatten() {
+          if let Slot::Note(note) = slot
+            && note.velocity.0 != 0
+          {
+            // Zero represents note-off; rounding a narrow layer must not turn a note into one.
+            note.velocity = self
+              .instruments
+              .snap_velocity(note.instrument, note.velocity);
+            note.velocity.0 = note.velocity.0.max(1);
+          }
+        }
+      }
+    }
   }
 
   pub fn prune_empty_tracks(&mut self) {
@@ -703,21 +722,61 @@ pub fn minimal_song() -> AppState {
 #[cfg(test)]
 mod tests {
   use std::num::{NonZero, NonZeroU8};
+  use std::path::PathBuf;
 
   use super::*;
   use crate::state::instruments::{InstrumentIndex, InstrumentMetadata, InstrumentName};
   use crate::state::pattern::{Effect, Octave, Semitone, Track};
 
-  #[test]
-  fn saving_song_keeps_notes_on_one_line_and_round_trips() {
+  fn temporary_song_path(name: &str) -> PathBuf {
     let timestamp = std::time::SystemTime::now()
       .duration_since(std::time::UNIX_EPOCH)
       .unwrap()
       .as_nanos();
-    let path = std::env::temp_dir().join(format!(
-      "hyjack-save-compact-notes-{}-{timestamp}.json",
+    std::env::temp_dir().join(format!(
+      "hyjack-{name}-{}-{timestamp}.json",
       std::process::id()
-    ));
+    ))
+  }
+
+  fn save_and_reload(state: &mut AppState, name: &str) -> AppState {
+    let path = temporary_song_path(name);
+    state.save_to_file(&path).unwrap();
+    let loaded = AppState::load_from_file(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    loaded
+  }
+
+  fn layered_test_state() -> AppState {
+    let mut state = test_state();
+    state.instruments = Instruments::DirectMapped(vec![
+      InstrumentMetadata {
+        name: InstrumentName("Layered".to_owned()),
+        velocity_boundaries: vec![0.2, 0.4, 0.8],
+      },
+      InstrumentMetadata {
+        name: InstrumentName("Continuous".to_owned()),
+        velocity_boundaries: vec![],
+      },
+      InstrumentMetadata {
+        name: InstrumentName("Narrow layer".to_owned()),
+        velocity_boundaries: vec![0.001],
+      },
+    ]);
+    state
+  }
+
+  fn note_slot(template: &Note, instrument: u8, velocity: u8) -> Option<Slot> {
+    Some(Slot::Note(Note {
+      instrument: InstrumentIndex(instrument),
+      velocity: Velocity(velocity),
+      ..template.clone()
+    }))
+  }
+
+  #[test]
+  fn saving_song_keeps_notes_on_one_line_and_round_trips() {
+    let path = temporary_song_path("save-compact-notes");
     let mut state = test_state();
     let mut note_with_effect = state.patterns[0].get_note(0, 0).unwrap();
     note_with_effect.effect = Some(Effect::SetTempo(TwoDigits::new(99).unwrap()));
@@ -756,6 +815,69 @@ mod tests {
       serde_json::to_value(&state).unwrap()["patterns"][0]["tracks"][0]["notes"],
       expected
     );
+  }
+
+  #[test]
+  fn saving_snaps_layered_notes_without_changing_note_offs_or_other_slots() {
+    let mut state = layered_test_state();
+    let note = state.patterns[0].get_note(0, 0).unwrap();
+    state.patterns[0].num_rows = NonZero::new(8).unwrap();
+    state.patterns[0].tracks[0].notes = vec![
+      note_slot(&note, 0, 70),  // Nearest midpoint is 60.
+      note_slot(&note, 0, 0),   // Note-off must remain zero.
+      note_slot(&note, 1, 70),  // Continuous velocity is unchanged.
+      note_slot(&note, 99, 70), // Unknown instrument is unchanged.
+      note_slot(&note, 2, 1),   // The midpoint rounds to zero, but a note must stay nonzero.
+      None,
+      Some(Slot::OnlyEffect(Effect::Delay(TwoDigits::new(35).unwrap()))),
+      note_slot(&note, 0, 20), // Equidistant midpoints resolve downward.
+    ];
+    let loaded = save_and_reload(&mut state, "save-layered");
+
+    // Saving updates the editor as well as the serialized song.
+    for song in [&state, &loaded] {
+      let notes = &song.patterns[0].tracks[0].notes;
+      for (row, expected) in [(0, 60), (1, 0), (2, 70), (3, 70), (4, 1), (7, 10)] {
+        assert_eq!(
+          notes[row].as_ref().unwrap().note().unwrap().velocity,
+          Velocity(expected),
+          "row {row}"
+        );
+      }
+      assert!(notes[5].is_none());
+      assert!(matches!(
+        notes[6],
+        Some(Slot::OnlyEffect(Effect::Delay(value))) if value == TwoDigits::new(35).unwrap()
+      ));
+    }
+  }
+
+  #[test]
+  fn saving_snaps_notes_in_every_pattern_and_track() {
+    let mut state = layered_test_state();
+    let note = state.patterns[0].get_note(0, 0).unwrap();
+    state.patterns[0].tracks[0].notes = vec![note_slot(&note, 0, 70)];
+    state.patterns[0].tracks.push(Track {
+      notes: vec![note_slot(&note, 0, 99)],
+    });
+    state.track_titles.push("Track 2".to_owned());
+    let mut second_pattern = state.patterns[0].clone();
+    second_pattern.title = "Second pattern".to_owned();
+    second_pattern.tracks[0].notes = vec![note_slot(&note, 0, 20)];
+    second_pattern.tracks[1].notes = vec![note_slot(&note, 0, 1)];
+    state.patterns.push(second_pattern);
+
+    let loaded = save_and_reload(&mut state, "save-layered-patterns");
+
+    for song in [&state, &loaded] {
+      for (pattern, track, expected) in [(0, 0, 60), (0, 1, 90), (1, 0, 10), (1, 1, 10)] {
+        assert_eq!(
+          song.patterns[pattern].get_note(0, track).unwrap().velocity,
+          Velocity(expected),
+          "pattern {pattern}, track {track}"
+        );
+      }
+    }
   }
 
   #[test]

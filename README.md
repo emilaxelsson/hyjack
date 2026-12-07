@@ -277,7 +277,7 @@ When velocity boundaries are defined for an instrument, Hyjack tries to help you
 
   * When inserting a new note, the editor's velocity will snap to the nearest layer midpoint. For example, if the editor is set to velocity 70, the above Snare instrument will snap it to the midpoint of layer 3, which is 60.
   * When adjusting the velocity of an existing note using up/down or page up/page down, the velocity will snap to the nearest layer midpoint as well.
-  * However, exact velocities can still be set manually using digits on the keyboard.
+  * Exact velocities can still be set manually using digits on the keyboard, but saving the song snaps layered notes to their nearest layer midpoint, including in the editor. Velocity 0 remains unchanged because it represents note-off; other velocities remain nonzero.
 
 
 
