@@ -237,6 +237,7 @@ fn handle_edit_pattern_event(
   let mut dialog: Option<InputDialog<AppState>> = None;
   let mut viewport_sync = ViewportSync::None;
   let mut handled = false;
+  let previous_sequence_index = state.sequence.focus_index;
 
   match key.code {
     KeyCode::Up => {
@@ -429,6 +430,11 @@ fn handle_edit_pattern_event(
       }
     }
     _ => {}
+  }
+
+  // Pattern navigation can cross a sequence boundary.
+  if state.sequence.focus_index != previous_sequence_index {
+    viewport_sync = ViewportSync::PatternAndSequence;
   }
 
   Ok(HandleEventResult {
@@ -1385,6 +1391,78 @@ mod tests {
       let result = handle_edit_sequence_event(&mut state, viewports, key);
       assert!(result.handled, "sequence key {key:?} was not handled");
     }
+  }
+
+  fn assert_pattern_key_scrolls_sequence(
+    key: KeyEvent,
+    (start_index, start_row, start_offset): (usize, usize, u16),
+    (expected_index, expected_offset): (usize, u16),
+  ) {
+    let player = Player::default();
+    let viewports = Viewports {
+      sequence_height: 2,
+      pattern_size: Size::new(40, 2),
+    };
+
+    let mut state = minimal_song();
+    state.patterns[0].num_rows = std::num::NonZero::new(2).unwrap();
+    for _ in 0..4 {
+      state.sequence.duplicate_focused_title();
+    }
+    // The end marker follows title 1, so pool titles appear one row after their index.
+    state.sequence.end_of_song = 1;
+    state.sequence.focus_index = start_index;
+    state.focus.row_index = start_row;
+    let mut sequence_scroll_state = ScrollViewState::default();
+    sequence_scroll_state.set_offset((0, start_offset).into());
+    let mut pattern_scroll_state = ScrollViewState::default();
+    let result = handle_edit_pattern_event(
+      &mut state,
+      &mut pattern_scroll_state,
+      &player,
+      &mut SilentMidiSink,
+      key,
+    )
+    .unwrap();
+    assert_eq!(state.sequence.focus_index, expected_index, "{key:?}");
+    sync_viewport(
+      result.viewport_sync,
+      &mut state,
+      &player,
+      &mut sequence_scroll_state,
+      &mut pattern_scroll_state,
+      viewports,
+    );
+    assert_eq!(sequence_scroll_state.offset().y, expected_offset, "{key:?}");
+  }
+
+  #[test]
+  fn pattern_row_and_page_navigation_scroll_sequence_across_boundaries() {
+    for key in [KeyCode::Up, KeyCode::PageUp] {
+      assert_pattern_key_scrolls_sequence(key.into(), (3, 0, 4), (2, 3));
+    }
+    for key in [KeyCode::Down, KeyCode::PageDown] {
+      assert_pattern_key_scrolls_sequence(key.into(), (1, 1, 0), (2, 2));
+    }
+  }
+
+  #[test]
+  fn pattern_endpoint_navigation_scrolls_sequence_to_song_and_pool_ends() {
+    assert_pattern_key_scrolls_sequence(
+      KeyEvent::new(KeyCode::Home, KeyModifiers::CONTROL),
+      (3, 1, 4),
+      (0, 0),
+    );
+    assert_pattern_key_scrolls_sequence(
+      KeyEvent::new(KeyCode::End, KeyModifiers::CONTROL),
+      (0, 0, 0),
+      (1, 1),
+    );
+    assert_pattern_key_scrolls_sequence(
+      KeyEvent::new(KeyCode::End, KeyModifiers::CONTROL),
+      (1, 1, 0),
+      (4, 4),
+    );
   }
 
   #[test]

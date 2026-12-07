@@ -19,7 +19,13 @@ pub fn scroll_focused_sequence_into_view(
 ) {
   let mut scroll_offset = sequence_scroll_state.offset();
   let viewport_height = viewport_height.max(1);
-  let mut focused_row = state.focus_index as u16;
+  // The end marker is rendered after the last song title, before the pool.
+  let focused_row =
+    (state.focus_index as u16).saturating_add(u16::from(state.focus_index > state.end_of_song));
+  // Keep the marker visible alongside its title when the viewport has room for both.
+  let bottom_row = focused_row.saturating_add(u16::from(
+    state.focus_index == state.end_of_song && viewport_height > 1,
+  ));
   let last_visible_row = scroll_offset
     .y
     .saturating_add(viewport_height.saturating_sub(1));
@@ -28,14 +34,8 @@ pub fn scroll_focused_sequence_into_view(
     scroll_offset.y = focused_row;
   }
 
-  if state.end_of_song <= focused_row as usize {
-    focused_row += 1;
-  }
-
-  if focused_row >= last_visible_row {
-    scroll_offset.y = focused_row
-      .saturating_add(1)
-      .saturating_sub(viewport_height);
+  if bottom_row > last_visible_row {
+    scroll_offset.y = bottom_row.saturating_add(1).saturating_sub(viewport_height);
   }
 
   sequence_scroll_state.set_offset(scroll_offset);
@@ -140,4 +140,39 @@ pub fn draw_sequence_panel(
   );
 
   (remaining_area, viewport_height)
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::state::minimal_song;
+
+  fn sequence_with_pool() -> Sequence {
+    let mut sequence = minimal_song().sequence;
+    sequence.duplicate_focused_title();
+    sequence.duplicate_focused_title();
+    sequence.end_of_song = 1;
+    sequence
+  }
+
+  #[test]
+  fn scrolling_keeps_visible_pool_title_in_place() {
+    let sequence = sequence_with_pool();
+    let mut scroll = ScrollViewState::default();
+
+    // Title 2 appears at row 3 because the end marker occupies row 2.
+    scroll.set_offset((0, 3).into());
+    scroll_focused_sequence_into_view(&sequence, &mut scroll, 2);
+    assert_eq!(scroll.offset().y, 3);
+  }
+
+  #[test]
+  fn scrolling_prioritizes_title_over_end_marker_in_single_row_viewport() {
+    let mut sequence = sequence_with_pool();
+    let mut scroll = ScrollViewState::default();
+    sequence.focus_index = sequence.end_of_song;
+
+    scroll_focused_sequence_into_view(&sequence, &mut scroll, 1);
+    assert_eq!(scroll.offset().y, 1);
+  }
 }
