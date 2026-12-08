@@ -169,12 +169,9 @@ impl Player {
   }
 
   pub fn emit_note_on(&self, note: &Note, midi: &mut dyn MidiSink) -> Result<()> {
-    let pitch = midi_pitch_from_octave(note.octave, note.semitone);
-    if note.midi_velocity() == 0 {
-      return midi.send(&[MIDI_NOTE_OFF | MIDI_CHANNEL, pitch, 0]);
-    }
+    let message = note_message(note);
     midi.send(&[MIDI_PROGRAM_CHANGE | MIDI_CHANNEL, note.instrument.0])?;
-    midi.send(&[MIDI_NOTE_ON | MIDI_CHANNEL, pitch, note.midi_velocity()])
+    midi.send(&message)
   }
 
   /// Start at the editor position, or at the beginning if the focus is in the pool.
@@ -431,19 +428,27 @@ impl Playback {
   }
 
   fn play_note(&mut self, note: &Note, midi: &mut dyn MidiSink) -> Result<()> {
-    let pitch = midi_pitch_from_octave(note.octave, note.semitone);
-    if note.midi_velocity() == 0 {
-      return midi.send(&[MIDI_NOTE_OFF | MIDI_CHANNEL, pitch, 0]);
-    }
-
+    let message = note_message(note);
     let program = note.instrument.0;
     if self.last_program != Some(program) {
       midi.send(&[MIDI_PROGRAM_CHANGE | MIDI_CHANNEL, program])?;
       self.last_program = Some(program);
     }
 
-    midi.send(&[MIDI_NOTE_ON | MIDI_CHANNEL, pitch, note.midi_velocity()])
+    midi.send(&message)
   }
+}
+
+/// The caller must select the instrument before sending either kind of note message.
+fn note_message(note: &Note) -> [u8; 3] {
+  let pitch = midi_pitch_from_octave(note.octave, note.semitone);
+  let velocity = note.midi_velocity();
+  let status = if velocity == 0 {
+    MIDI_NOTE_OFF
+  } else {
+    MIDI_NOTE_ON
+  };
+  [status | MIDI_CHANNEL, pitch, velocity]
 }
 
 fn row_duration(bpm: NonZeroU8, rows_per_beat: NonZeroU8) -> Duration {
@@ -1814,7 +1819,7 @@ mod tests {
   }
 
   #[test]
-  fn emits_note_off_for_zero_velocity_without_changing_program() {
+  fn selects_instrument_before_emitting_note_off() {
     let mut midi = RecordingMidiSink(Vec::new());
     let player = Player::default();
     let mut note = test_note(None);
@@ -1822,27 +1827,46 @@ mod tests {
 
     player.emit_note_on(&note, &mut midi).unwrap();
 
-    assert_eq!(midi.0, vec![vec![MIDI_NOTE_OFF, 36, 0]]);
+    assert_eq!(
+      midi.0,
+      vec![vec![MIDI_PROGRAM_CHANGE, 0], vec![MIDI_NOTE_OFF, 36, 0]]
+    );
   }
 
   #[test]
-  fn playback_sends_note_off_for_zero_velocity_without_changing_program() {
+  fn playback_selects_instrument_for_note_off_and_caches_it() {
     let mut state = minimal_song();
-    state.patterns[0].tracks.push(Track {
-      notes: vec![Some(Slot::Note(Note {
-        octave: Octave(3),
-        semitone: Semitone(4),
-        instrument: InstrumentIndex(2),
-        velocity: Velocity(0),
-        effect: None,
-      }))],
-    });
+    let mut stop = test_note(None);
+    stop.instrument = InstrumentIndex(2);
+    stop.semitone = Semitone(4);
+    stop.velocity = Velocity(0);
+    // The first stop changes instruments; the second reuses the selected program.
+    state.patterns[0].tracks = vec![
+      Track {
+        notes: vec![Some(pitched_note(0, 1, None))],
+      },
+      Track {
+        notes: vec![Some(Slot::Note(stop.clone()))],
+      },
+      Track {
+        notes: vec![Some(Slot::Note(stop))],
+      },
+    ];
     let mut midi = RecordingMidiSink(Vec::new());
     let mut player = Player::default();
 
     player.start(&state, &mut midi, Instant::now()).unwrap();
 
-    assert_eq!(midi.0, vec![vec![MIDI_NOTE_OFF, 40, 0]]);
+    assert_eq!(
+      midi.0,
+      vec![
+        vec![MIDI_PROGRAM_CHANGE, 1],
+        vec![MIDI_NOTE_ON, 36, 64],
+        vec![MIDI_PROGRAM_CHANGE, 2],
+        vec![MIDI_NOTE_OFF, 40, 0],
+        vec![MIDI_NOTE_OFF, 40, 0],
+      ]
+    );
   }
 
   #[test]

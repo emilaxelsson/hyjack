@@ -285,7 +285,7 @@ When velocity boundaries are defined for an instrument, Hyjack tries to help you
 
 ### Note-off
 
-Hyjack only sends note-off in one specific situation: when playing a note with velocity 0. This can be used e.g. to choke a cymbal or to control the length of a bass note.
+Hyjack only sends note-off in one specific situation: when playing a note with velocity 0. It first selects the note's instrument, so this can be used e.g. to choke a cymbal or to control the length of a bass note.
 
 When using Hydrogen as synthesizer, make sure its "Ignore Note-Off" setting is disabled. Otherwise it will ignore note-off messages from Hyjack.
 
