@@ -63,3 +63,62 @@ fn converter_reports_cli_errors_without_output() {
   assert!(output.stdout.is_empty());
   assert!(String::from_utf8_lossy(&output.stderr).contains("usage:"));
 }
+
+#[test]
+fn exports_a_playable_hydrogen_song_using_a_template() {
+  let output = Command::new(env!("CARGO_BIN_EXE_hyjack-to-hydrogen"))
+    .arg(concat!(
+      env!("CARGO_MANIFEST_DIR"),
+      "/examples/Were_not_gonna_take_it.json"
+    ))
+    .arg(concat!(
+      env!("CARGO_MANIFEST_DIR"),
+      "/examples/GMRockKit_template.h2song"
+    ))
+    .output()
+    .unwrap();
+  assert!(
+    output.status.success(),
+    "{}",
+    String::from_utf8_lossy(&output.stderr)
+  );
+  let xml = std::str::from_utf8(&output.stdout).unwrap();
+  let document = roxmltree::Document::parse(xml).unwrap();
+  let root = document.root_element();
+  let element = |name| {
+    root
+      .children()
+      .find(|node| node.is_element() && node.tag_name().name() == name)
+      .unwrap()
+  };
+  assert_eq!(element("name").text(), Some("We're not gonna take it"));
+  assert_eq!(
+    element("instrumentList")
+      .children()
+      .filter(roxmltree::Node::is_element)
+      .count(),
+    18
+  );
+  assert_eq!(
+    element("patternSequence")
+      .children()
+      .filter(roxmltree::Node::is_element)
+      .count(),
+    10
+  );
+  assert!(
+    element("patternList")
+      .descendants()
+      .any(|node| node.is_element() && node.tag_name().name() == "note")
+  );
+}
+
+#[test]
+fn export_cli_reports_errors_without_output() {
+  let output = Command::new(env!("CARGO_BIN_EXE_hyjack-to-hydrogen"))
+    .output()
+    .unwrap();
+  assert!(!output.status.success());
+  assert!(output.stdout.is_empty());
+  assert!(String::from_utf8_lossy(&output.stderr).contains("usage:"));
+}

@@ -16,9 +16,7 @@ My intended workflow is as follows:
 
   1. Edit drum (and bass) patterns in Hyjack.
   2. Enjoy live playback in Hydrogen via MIDI.
-  3. When done, convert the song to a Hydrogen song file and render an audio file in Hydrogen.
-
-Step (3) is still future work.
+  3. When done, [convert the song to a Hydrogen song file](#converting-to-hydrogen) and render an audio file in Hydrogen.
 
 
 
@@ -81,6 +79,19 @@ Select output:
 Select the Hydrogen MIDI input option.
 
 The Hyjack UI starts up, and you can press `Space` to start playing.
+
+### Converting to Hydrogen
+
+After editing, you can convert the Hyjack song to a Hydrogen song. This is useful e.g. for rendering a final audio file.
+
+The conversion makes use of a Hydrogen template song to preserve the drum kit and mixer settings. We can use the same template that we previously opened in Hydrogen for playback.
+
+```bash
+cargo run --bin hyjack-to-hydrogen -- examples/Were_not_gonna_take_it.json \
+  examples/GMRockKit_template.h2song > converted.h2song
+```
+
+Open the resulting file in Hydrogen to play or render it. The template's instruments are matched by their order, as in MIDI playback, so use the same instrument ordering as in Hyjack. The converter keeps the template's kit and settings, but replaces its song title, tempo, patterns, sequence and timeline.
 
 
 
@@ -243,7 +254,7 @@ However, when "Apply velocity" is disabled, the velocity range is effectively li
 It is possible to still use the 0-99 range in Hyjack and let Hydrogen do the mapping. However, there are two problems with this approach:
 
   1. It is not obvious to the Hyjack user where the layer boundaries are. For example, the user may find that a note at velocity 70 is too loud and therefore change it to 50 to get a softer sound. However, this won't make any difference, because layer 3 stretches all the way from (roughly) 40 to 80.
-  2. Velocities near the boundaries may suffer from rounding errors due to the conversion from range 0-99 (Hyjack), to 0-127 (MIDI), to 0.0-1.0 (Hydrogen). This could lead to difference in sound between live playback and offline conversion to Hydrogen (the latter is not yet implemented).
+  2. Velocities near the boundaries may suffer from rounding errors due to the conversion from range 0-99 (Hyjack), to 0-127 (MIDI), to 0.0-1.0 (Hydrogen). This could lead to a difference in sound between live playback and offline conversion to Hydrogen.
 
 ### Velocity boundaries in Hyjack
 
@@ -297,3 +308,44 @@ For ordinary notes (i.e. velocity greater than 0), Hyjack does not send note-off
 Long-sustaining instruments such as a bass guitar are a different story. You usually don't want sequential bass notes to overlap (unless you're deliberately playing a chord or a legato passage). Hydrogen can handle this by setting "Auto-Stop Note" for such instruments. This means that the old note stops automatically when a new note is played, even if no note-off message is received.
 
 With "Auto-Stop Note" enabled, simultaneous notes can only be achieved by playing them on different instruments. For example, you can have two bass instruments based on the same set of samples.
+
+
+
+## Hydrogen conversion
+
+As we saw in the [example](#example) above, Hyjack provides two utilities for converting from and to Hydrogen songs:
+
+  * `hydrogen-to-hyjack` initializes a Hyjack song from a Hydrogen song.
+  * `hyjack-to-hydrogen` converts a Hyjack song to a Hydrogen song.
+
+### hydrogen-to-hyjack
+
+Usage:
+
+```bash
+cargo run --bin hydrogen-to-hyjack <hydrogen-song> > <hyjack-song>
+```
+
+This initializes an empty Hyjack song with the same song name, BPM and instruments as the Hydrogen song.
+
+The main purpose of this conversion is to make the instruments match up between the two programs. In particular, it ensures that [velocity layers](#layered-velocity) are set correctly.
+
+### hyjack-to-hydrogen
+
+Usage:
+
+```bash
+cargo run --bin hyjack-to-hydrogen -- <hyjack-song> <hydrogen-template> > <hydrogen-song>
+```
+
+This converts the playable sequence to a Hydrogen song, with timing quantized to Hydrogen ticks.
+
+About the conversion:
+
+  * The playable sequence is exported; patterns in the pool are not. The editor's loop region is ignored.
+  * Tempo effects split patterns at the affected rows and become Hydrogen timeline markers.
+  * Delay and advance effects are included, even across pattern and tempo boundaries.
+  * Hydrogen positions use 48 ticks per beat, so timings and pattern lengths are rounded to the nearest tick; a tempo slice too short to represent is reported as an error.
+  * Notes advanced before the start of the song are placed at the start, as in Hyjack playback.
+  * Notes due at or beyond the end are placed at the last tick.
+  * Velocity-zero notes become Hydrogen note-off events.
