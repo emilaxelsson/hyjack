@@ -271,14 +271,14 @@ fn xml_text(value: &str) -> Result<String> {
 }
 
 fn write_pattern(patterns: &mut String, name: &str, segment: &Segment) -> Result<()> {
-  write!(
+  writeln!(
     patterns,
     "<pattern><name>{}</name><info></info><category>not_categorized</category><size>{}</size><denominator>4</denominator><noteList>",
     xml_text(name)?,
     segment.size
   )?;
   for note in &segment.notes {
-    write!(
+    writeln!(
       patterns,
       "<note><position>{}</position><leadlag>0</leadlag><velocity>{}</velocity><pan_L>1</pan_L><pan_R>1</pan_R><pitch>0</pitch><instrument>{}</instrument><key>{}{}</key><length>{}</length><note_off>{}</note_off><probability>1</probability></note>",
       note.position,
@@ -290,7 +290,7 @@ fn write_pattern(patterns: &mut String, name: &str, segment: &Segment) -> Result
       note.velocity == 0
     )?;
   }
-  patterns.push_str("</noteList></pattern>");
+  patterns.push_str("</noteList></pattern>\n");
   Ok(())
 }
 
@@ -300,8 +300,8 @@ fn convert(song: &AppState, template: &str) -> Result<String> {
   ensure!(root.tag_name().name() == "song", "expected a <song> root");
   let instruments = instrument_ids(root)?;
   let segments = timeline(song, &instruments)?;
-  let mut patterns = String::from("<patternList>");
-  let mut sequence = String::from("<patternSequence>");
+  let mut patterns = String::from("<patternList>\n");
+  let mut sequence = String::from("<patternSequence>\n");
   let mut timeline = String::from("<BPMTimeLine>");
   let mut names: Vec<String> = Vec::new();
   let mut rendered: Vec<(&str, usize, &[RenderNote], String)> = Vec::new();
@@ -330,7 +330,7 @@ fn convert(song: &AppState, template: &str) -> Result<String> {
       ));
       name
     };
-    write!(
+    writeln!(
       sequence,
       "<group><patternID>{}</patternID></group>",
       xml_text(&name)?

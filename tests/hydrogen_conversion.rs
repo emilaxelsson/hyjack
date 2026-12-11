@@ -99,18 +99,30 @@ fn exports_a_playable_hydrogen_song_using_a_template() {
       .count(),
     18
   );
-  assert_eq!(
-    element("patternSequence")
-      .children()
-      .filter(roxmltree::Node::is_element)
-      .count(),
-    10
-  );
-  assert!(
-    element("patternList")
-      .descendants()
-      .any(|node| node.is_element() && node.tag_name().name() == "note")
-  );
+  let groups: Vec<_> = element("patternSequence")
+    .children()
+    .filter(roxmltree::Node::is_element)
+    .collect();
+  assert_eq!(groups.len(), 10);
+  let pattern_list = element("patternList");
+  let patterns: Vec<_> = pattern_list
+    .children()
+    .filter(roxmltree::Node::is_element)
+    .collect();
+  let notes: Vec<_> = pattern_list
+    .descendants()
+    .filter(|node| node.is_element() && node.tag_name().name() == "note")
+    .collect();
+  assert!(patterns.len() > 1);
+  assert!(notes.len() > 1);
+  for node in patterns.into_iter().chain(notes).chain(groups) {
+    assert!(
+      node
+        .next_sibling()
+        .and_then(|sibling| sibling.text())
+        .is_some_and(|text| text.contains('\n'))
+    );
+  }
 }
 
 #[test]
