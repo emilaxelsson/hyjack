@@ -31,12 +31,6 @@ impl<'a> TitleBlock<'a> {
   }
 
   #[must_use = "method moves the value of self and returns the modified value"]
-  pub fn title_alignment(mut self, alignment: Alignment) -> Self {
-    self.title_alignment = alignment;
-    self
-  }
-
-  #[must_use = "method moves the value of self and returns the modified value"]
   pub fn style<S: Into<Style>>(mut self, style: S) -> Self {
     self.style = style.into();
     self

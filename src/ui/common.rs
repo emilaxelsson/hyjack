@@ -27,6 +27,7 @@ pub trait Component {
   fn handle_event(&mut self, event: Event, state: &mut Self::State) -> io::Result<ComponentAction>;
 }
 
+#[allow(dead_code)]
 pub trait AdjustableArea {
   /// Moves the area's left edge to the right by `x` units, reducing its width accordingly.
   fn sequeeze_right(self, x: u16) -> Rect;
