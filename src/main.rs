@@ -19,12 +19,12 @@ use hyjack::player::select_midi_sink;
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 
-struct TerminalCleanup {
+struct TerminalSession {
   restored: bool,
   keyboard_enhancement_enabled: bool,
 }
 
-impl TerminalCleanup {
+impl TerminalSession {
   fn new() -> Self {
     Self {
       restored: false,
@@ -122,7 +122,7 @@ impl TerminalCleanup {
   }
 }
 
-impl Drop for TerminalCleanup {
+impl Drop for TerminalSession {
   fn drop(&mut self) {
     self.restore_fallback();
   }
@@ -191,7 +191,7 @@ fn main() -> Result<()> {
   let mut midi = select_midi_sink()?;
   install_panic_hook();
   enable_raw_mode()?;
-  let mut cleanup = TerminalCleanup::new();
+  let mut session = TerminalSession::new();
   let keyboard_enhancement_supported = match supports_keyboard_enhancement() {
     Ok(true) => true,
     Ok(false) => {
@@ -206,7 +206,7 @@ fn main() -> Result<()> {
     }
   };
   let mut stdout = io::stdout();
-  cleanup.enter_alternate_screen(&mut stdout, keyboard_enhancement_supported)?;
+  session.enter_alternate_screen(&mut stdout, keyboard_enhancement_supported)?;
   let backend = CrosstermBackend::new(stdout);
   let mut terminal = Terminal::new(backend)?;
 
@@ -216,7 +216,7 @@ fn main() -> Result<()> {
       &song_file_path,
       midi.as_mut(),
       |terminal, title, references| {
-        cleanup.confirm_pattern_deletion(
+        session.confirm_pattern_deletion(
           terminal,
           keyboard_enhancement_supported,
           title,
@@ -233,7 +233,7 @@ fn main() -> Result<()> {
   };
 
   // `restore` has better error handling than `restore_fallback` which is called in `Drop`
-  cleanup.restore(&mut terminal)?;
+  session.restore(&mut terminal)?;
 
   result
 }
