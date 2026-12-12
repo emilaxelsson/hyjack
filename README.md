@@ -88,7 +88,7 @@ The conversion makes use of a Hydrogen template song to preserve the drum kit an
 
 ```bash
 cargo run --bin hyjack-to-hydrogen -- examples/Were_not_gonna_take_it.json \
-  examples/GMRockKit_template.h2song > converted.h2song
+  examples/GMRockKit_template.h2song -o converted.h2song
 ```
 
 Open the resulting file in Hydrogen to play or render it. The template's instruments are matched by their order, as in MIDI playback, so use the same instrument ordering as in Hyjack. The converter keeps the template's kit and settings, but replaces its song title, tempo, patterns, sequence and timeline.
@@ -335,10 +335,14 @@ The main purpose of this conversion is to make the instruments match up between 
 Usage:
 
 ```bash
-cargo run --bin hyjack-to-hydrogen -- <hyjack-song> <hydrogen-template> > <hydrogen-song>
+cargo run --bin hyjack-to-hydrogen -- <hyjack-song> <hydrogen-template> -o <hydrogen-song>
 ```
 
 This converts the playable sequence to a Hydrogen song, with timing quantized to Hydrogen ticks.
+The output option is required and can also be spelled `--output`. The output may be the
+same file as the template; it is replaced only after conversion and writing succeed.
+Do not use shell redirection to overwrite the template: the shell truncates it before
+the converter starts.
 
 About the conversion:
 

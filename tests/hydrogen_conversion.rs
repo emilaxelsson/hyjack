@@ -1,7 +1,36 @@
-use std::process::Command;
+use std::fs;
+use std::path::Path;
+use std::process::{Command, Output};
 
 use hyjack::state::AppState;
 use hyjack::state::instruments::Instruments;
+
+const EXAMPLE_SONG: &str = concat!(
+  env!("CARGO_MANIFEST_DIR"),
+  "/examples/Were_not_gonna_take_it.json"
+);
+const EXAMPLE_TEMPLATE: &str = concat!(
+  env!("CARGO_MANIFEST_DIR"),
+  "/examples/GMRockKit_template.h2song"
+);
+
+fn export(template: &Path, destination: &Path) -> Output {
+  Command::new(env!("CARGO_BIN_EXE_hyjack-to-hydrogen"))
+    .arg(EXAMPLE_SONG)
+    .arg(template)
+    .arg("-o")
+    .arg(destination)
+    .output()
+    .unwrap()
+}
+
+fn assert_success(output: &Output) {
+  assert!(
+    output.status.success(),
+    "{}",
+    String::from_utf8_lossy(&output.stderr)
+  );
+}
 
 #[test]
 fn converter_writes_a_loadable_stub() {
@@ -12,11 +41,7 @@ fn converter_writes_a_loadable_stub() {
     ))
     .output()
     .unwrap();
-  assert!(
-    output.status.success(),
-    "{}",
-    String::from_utf8_lossy(&output.stderr)
-  );
+  assert_success(&output);
   let state: AppState = serde_json::from_slice(&output.stdout).unwrap();
   assert_eq!(state.song_title, "Untitled Song");
   assert_eq!(state.get_current_pattern().title, "Pattern 1");
@@ -32,11 +57,7 @@ fn converter_imports_layers_with_multiple_samples() {
     .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/layered.h2song"))
     .output()
     .unwrap();
-  assert!(
-    output.status.success(),
-    "{}",
-    String::from_utf8_lossy(&output.stderr)
-  );
+  assert_success(&output);
   let state: AppState = serde_json::from_slice(&output.stdout).unwrap();
   assert_eq!(state.song_title, "Untitled Song");
   assert_eq!(state.initial_bpm.get(), 120);
@@ -66,24 +87,13 @@ fn converter_reports_cli_errors_without_output() {
 
 #[test]
 fn exports_a_playable_hydrogen_song_using_a_template() {
-  let output = Command::new(env!("CARGO_BIN_EXE_hyjack-to-hydrogen"))
-    .arg(concat!(
-      env!("CARGO_MANIFEST_DIR"),
-      "/examples/Were_not_gonna_take_it.json"
-    ))
-    .arg(concat!(
-      env!("CARGO_MANIFEST_DIR"),
-      "/examples/GMRockKit_template.h2song"
-    ))
-    .output()
-    .unwrap();
-  assert!(
-    output.status.success(),
-    "{}",
-    String::from_utf8_lossy(&output.stderr)
-  );
-  let xml = std::str::from_utf8(&output.stdout).unwrap();
-  let document = roxmltree::Document::parse(xml).unwrap();
+  let directory = tempfile::tempdir().unwrap();
+  let output_path = directory.path().join("output.h2song");
+  let output = export(Path::new(EXAMPLE_TEMPLATE), &output_path);
+  assert_success(&output);
+  assert!(output.stdout.is_empty());
+  let xml = fs::read_to_string(output_path).unwrap();
+  let document = roxmltree::Document::parse(&xml).unwrap();
   let root = document.root_element();
   let element = |name| {
     root
@@ -126,11 +136,124 @@ fn exports_a_playable_hydrogen_song_using_a_template() {
 }
 
 #[test]
-fn export_cli_reports_errors_without_output() {
+fn export_can_replace_its_template() {
+  let directory = tempfile::tempdir().unwrap();
+  let template = directory.path().join("template.h2song");
+  let separate_output = directory.path().join("separate.h2song");
+  fs::copy(EXAMPLE_TEMPLATE, &template).unwrap();
+  // The separate export is a reference for replacing the original template.
   let output = Command::new(env!("CARGO_BIN_EXE_hyjack-to-hydrogen"))
+    .arg("--output")
+    .arg(&separate_output)
+    .arg(EXAMPLE_SONG)
+    .arg(&template)
     .output()
     .unwrap();
+  assert_success(&output);
+  let output = export(&template, &template);
+  assert_success(&output);
+  assert_eq!(
+    fs::read(template).unwrap(),
+    fs::read(separate_output).unwrap()
+  );
+  assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 2);
+}
+
+#[test]
+fn failed_export_preserves_existing_output() {
+  let directory = tempfile::tempdir().unwrap();
+  let template = directory.path().join("template.h2song");
+  fs::write(&template, "not valid XML").unwrap();
+  let output = export(&template, &template);
   assert!(!output.status.success());
-  assert!(output.stdout.is_empty());
-  assert!(String::from_utf8_lossy(&output.stderr).contains("usage:"));
+  assert_eq!(fs::read_to_string(template).unwrap(), "not valid XML");
+  assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn failed_output_replacement_cleans_up_temporary_file() {
+  let directory = tempfile::tempdir().unwrap();
+  let destination = directory.path().join("output.h2song");
+  // A directory at the destination makes the final rename fail.
+  fs::create_dir(&destination).unwrap();
+  let output = export(Path::new(EXAMPLE_TEMPLATE), &destination);
+  assert!(!output.status.success());
+  assert!(String::from_utf8_lossy(&output.stderr).contains("replacing"));
+  assert!(destination.is_dir());
+  assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn export_preserves_output_symlink_and_permissions() {
+  use std::os::unix::fs::{PermissionsExt, symlink};
+
+  let directory = tempfile::tempdir().unwrap();
+  let template = directory.path().join("template.h2song");
+  let link = directory.path().join("link.h2song");
+  fs::copy(EXAMPLE_TEMPLATE, &template).unwrap();
+  fs::set_permissions(&template, fs::Permissions::from_mode(0o640)).unwrap();
+  symlink(&template, &link).unwrap();
+  let output = export(&link, &link);
+  assert_success(&output);
+  assert!(fs::symlink_metadata(link).unwrap().file_type().is_symlink());
+  assert_eq!(
+    fs::metadata(&template).unwrap().permissions().mode() & 0o777,
+    0o640
+  );
+  let xml = fs::read_to_string(template).unwrap();
+  let document = roxmltree::Document::parse(&xml).unwrap();
+  assert_eq!(
+    document
+      .root_element()
+      .children()
+      .find(|node| node.has_tag_name("name"))
+      .unwrap()
+      .text(),
+    Some("We're not gonna take it")
+  );
+}
+
+#[cfg(unix)]
+#[test]
+fn new_output_uses_normal_file_permissions() {
+  use std::os::unix::fs::PermissionsExt;
+
+  let directory = tempfile::tempdir().unwrap();
+  let output_path = directory.path().join("output.h2song");
+  let comparison = directory.path().join("comparison");
+  // Compare with a normally created file so the test respects the process umask.
+  fs::File::create(&comparison).unwrap();
+  let output = export(Path::new(EXAMPLE_TEMPLATE), &output_path);
+  assert_success(&output);
+  assert_eq!(
+    fs::metadata(output_path).unwrap().permissions().mode() & 0o777,
+    fs::metadata(comparison).unwrap().permissions().mode() & 0o777
+  );
+}
+
+#[test]
+fn export_cli_reports_errors_without_output() {
+  for args in [
+    vec![],
+    vec![EXAMPLE_SONG, EXAMPLE_TEMPLATE],
+    vec![EXAMPLE_SONG, EXAMPLE_TEMPLATE, "-o"],
+    vec![
+      EXAMPLE_SONG,
+      EXAMPLE_TEMPLATE,
+      "-o",
+      "one",
+      "--output",
+      "two",
+    ],
+    vec![EXAMPLE_SONG, EXAMPLE_TEMPLATE, "--unknown", "one"],
+  ] {
+    let output = Command::new(env!("CARGO_BIN_EXE_hyjack-to-hydrogen"))
+      .args(args)
+      .output()
+      .unwrap();
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("usage:"));
+  }
 }

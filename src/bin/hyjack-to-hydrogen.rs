@@ -3,6 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::io::{self, Write};
+use std::path::{Path, PathBuf};
 use std::{env, fs};
 
 use anyhow::{Context, Result, bail, ensure};
@@ -391,29 +392,110 @@ fn convert(song: &AppState, template: &str) -> Result<String> {
   Ok(output)
 }
 
-fn main() -> Result<()> {
+fn output_destination(path: &Path) -> Result<PathBuf> {
+  // Replace a symlink's target rather than replacing the link itself.
+  match fs::symlink_metadata(path) {
+    Ok(metadata) if metadata.file_type().is_symlink() => {
+      fs::canonicalize(path).with_context(|| format!("resolving {}", path.display()))
+    }
+    Ok(_) => Ok(path.to_path_buf()),
+    Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(path.to_path_buf()),
+    Err(error) => Err(error).with_context(|| format!("reading {}", path.display())),
+  }
+}
+
+fn write_output(path: &Path, output: &str) -> Result<()> {
+  let destination = output_destination(path)?;
+  let permissions = match fs::metadata(&destination) {
+    Ok(metadata) => Some(metadata.permissions()),
+    Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+    Err(error) => {
+      return Err(error).with_context(|| format!("reading {}", destination.display()));
+    }
+  };
+  let directory = destination
+    .parent()
+    .filter(|parent| !parent.as_os_str().is_empty())
+    .unwrap_or(Path::new("."));
+  // A temporary file beside the destination can be renamed over it after writing succeeds.
+  let mut builder = tempfile::Builder::new();
+  builder.prefix(".hyjack-");
+  #[cfg(unix)]
+  if permissions.is_none() {
+    use std::os::unix::fs::PermissionsExt;
+    // Match normal file creation permissions, subject to the process umask.
+    builder.permissions(fs::Permissions::from_mode(0o666));
+  }
+  let mut temporary = builder
+    .tempfile_in(directory)
+    .with_context(|| format!("creating temporary file in {}", directory.display()))?;
+  temporary
+    .write_all(output.as_bytes())
+    .and_then(|()| writeln!(temporary))
+    .with_context(|| format!("writing {}", path.display()))?;
+  if let Some(permissions) = permissions {
+    temporary
+      .as_file()
+      .set_permissions(permissions)
+      .with_context(|| format!("setting permissions for {}", path.display()))?;
+  }
+  temporary
+    .persist(&destination)
+    .with_context(|| format!("replacing {}", path.display()))?;
+  Ok(())
+}
+
+struct Arguments {
+  input: PathBuf,
+  template: PathBuf,
+  output: PathBuf,
+}
+
+fn parse_args() -> Result<Arguments> {
   let mut args = env::args_os();
   let program = args.next().unwrap_or_else(|| "hyjack-to-hydrogen".into());
   let usage = || {
     format!(
-      "usage: {} <hyjack-song.json> <template.h2song> > <hydrogen-song.h2song>",
+      "usage: {} <hyjack-song.json> <template.h2song> -o <hydrogen-song.h2song>",
       program.to_string_lossy()
     )
   };
-  let input = args.next().context(usage())?;
-  let template_path = args.next().context(usage())?;
-  ensure!(args.next().is_none(), "{}", usage());
-  let song = AppState::load_from_file(input.as_ref())
-    .with_context(|| format!("loading {}", input.to_string_lossy()))?;
-  let template = fs::read_to_string(&template_path)
-    .with_context(|| format!("reading {}", template_path.to_string_lossy()))?;
+  let mut positional = Vec::new();
+  let mut output_path = None;
+  let mut positional_only = false;
+  while let Some(arg) = args.next() {
+    if !positional_only && arg == "--" {
+      positional_only = true;
+    } else if !positional_only && (arg == "-o" || arg == "--output") {
+      ensure!(output_path.is_none(), "{}", usage());
+      let path = args.next().context(usage())?;
+      ensure!(!path.to_string_lossy().starts_with('-'), "{}", usage());
+      output_path = Some(PathBuf::from(path));
+    } else {
+      ensure!(
+        positional_only || !arg.to_string_lossy().starts_with('-'),
+        "{}",
+        usage()
+      );
+      positional.push(arg);
+    }
+  }
+  ensure!(positional.len() == 2, "{}", usage());
+  Ok(Arguments {
+    input: PathBuf::from(&positional[0]),
+    template: PathBuf::from(&positional[1]),
+    output: output_path.context(usage())?,
+  })
+}
+
+fn main() -> Result<()> {
+  let args = parse_args()?;
+  let song = AppState::load_from_file(&args.input)
+    .with_context(|| format!("loading {}", args.input.display()))?;
+  let template = fs::read_to_string(&args.template)
+    .with_context(|| format!("reading {}", args.template.display()))?;
   let output = convert(&song, &template).context("converting song")?;
-  let stdout = io::stdout();
-  let mut stdout = stdout.lock();
-  stdout
-    .write_all(output.as_bytes())
-    .context("writing Hydrogen song")?;
-  writeln!(stdout).context("writing Hydrogen song")?;
+  write_output(&args.output, &output)?;
   Ok(())
 }
 
