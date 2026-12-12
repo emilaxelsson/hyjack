@@ -456,21 +456,34 @@ fn parse_args() -> Result<Arguments> {
   let program = args.next().unwrap_or_else(|| "hyjack-to-hydrogen".into());
   let usage = || {
     format!(
-      "usage: {} <hyjack-song.json> <template.h2song> -o <hydrogen-song.h2song>",
+      "usage: {} <hyjack-song.json> -t <template.h2song> -o <hydrogen-song.h2song>",
       program.to_string_lossy()
     )
   };
   let mut positional = Vec::new();
+  let mut template_path = None;
   let mut output_path = None;
   let mut positional_only = false;
   while let Some(arg) = args.next() {
     if !positional_only && arg == "--" {
       positional_only = true;
-    } else if !positional_only && (arg == "-o" || arg == "--output") {
-      ensure!(output_path.is_none(), "{}", usage());
+      continue;
+    }
+
+    let destination = if positional_only {
+      None
+    } else {
+      match arg.to_str() {
+        Some("-t" | "--template") => Some(&mut template_path),
+        Some("-o" | "--output") => Some(&mut output_path),
+        _ => None,
+      }
+    };
+    if let Some(destination) = destination {
+      ensure!(destination.is_none(), "{}", usage());
       let path = args.next().context(usage())?;
       ensure!(!path.to_string_lossy().starts_with('-'), "{}", usage());
-      output_path = Some(PathBuf::from(path));
+      *destination = Some(PathBuf::from(path));
     } else {
       ensure!(
         positional_only || !arg.to_string_lossy().starts_with('-'),
@@ -480,10 +493,10 @@ fn parse_args() -> Result<Arguments> {
       positional.push(arg);
     }
   }
-  ensure!(positional.len() == 2, "{}", usage());
+  ensure!(positional.len() == 1, "{}", usage());
   Ok(Arguments {
     input: PathBuf::from(&positional[0]),
-    template: PathBuf::from(&positional[1]),
+    template: template_path.context(usage())?,
     output: output_path.context(usage())?,
   })
 }

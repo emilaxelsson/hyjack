@@ -17,6 +17,7 @@ const EXAMPLE_TEMPLATE: &str = concat!(
 fn export(template: &Path, destination: &Path) -> Output {
   Command::new(env!("CARGO_BIN_EXE_hyjack-to-hydrogen"))
     .arg(EXAMPLE_SONG)
+    .arg("-t")
     .arg(template)
     .arg("-o")
     .arg(destination)
@@ -145,8 +146,10 @@ fn export_can_replace_its_template() {
   let output = Command::new(env!("CARGO_BIN_EXE_hyjack-to-hydrogen"))
     .arg("--output")
     .arg(&separate_output)
-    .arg(EXAMPLE_SONG)
+    .arg("--template")
     .arg(&template)
+    .arg("--")
+    .arg(EXAMPLE_SONG)
     .output()
     .unwrap();
   assert_success(&output);
@@ -234,26 +237,66 @@ fn new_output_uses_normal_file_permissions() {
 
 #[test]
 fn export_cli_reports_errors_without_output() {
-  for args in [
-    vec![],
-    vec![EXAMPLE_SONG, EXAMPLE_TEMPLATE],
-    vec![EXAMPLE_SONG, EXAMPLE_TEMPLATE, "-o"],
-    vec![
-      EXAMPLE_SONG,
-      EXAMPLE_TEMPLATE,
-      "-o",
-      "one",
-      "--output",
-      "two",
-    ],
-    vec![EXAMPLE_SONG, EXAMPLE_TEMPLATE, "--unknown", "one"],
-  ] {
+  let directory = tempfile::tempdir().unwrap();
+  let destination = directory.path().join("output.h2song");
+  let destination = destination.to_str().unwrap();
+  let cases: &[(&str, &[&str])] = &[
+    ("no arguments", &[]),
+    ("missing output", &[EXAMPLE_SONG, "-t", EXAMPLE_TEMPLATE]),
+    ("missing template", &[EXAMPLE_SONG, "-o", destination]),
+    (
+      "positional template",
+      &[EXAMPLE_SONG, EXAMPLE_TEMPLATE, "-o", destination],
+    ),
+    ("missing template value", &[EXAMPLE_SONG, "-t"]),
+    (
+      "option in place of template value",
+      &[EXAMPLE_SONG, "-t", "-o", destination],
+    ),
+    (
+      "duplicate template",
+      &[
+        EXAMPLE_SONG,
+        "-t",
+        EXAMPLE_TEMPLATE,
+        "--template",
+        EXAMPLE_TEMPLATE,
+        "-o",
+        destination,
+      ],
+    ),
+    (
+      "missing output value",
+      &[EXAMPLE_SONG, "-t", EXAMPLE_TEMPLATE, "-o"],
+    ),
+    (
+      "duplicate output",
+      &[
+        EXAMPLE_SONG,
+        "-t",
+        EXAMPLE_TEMPLATE,
+        "-o",
+        destination,
+        "--output",
+        "two",
+      ],
+    ),
+    (
+      "unknown option",
+      &[EXAMPLE_SONG, "-t", EXAMPLE_TEMPLATE, "--unknown", "one"],
+    ),
+  ];
+  for (reason, args) in cases {
     let output = Command::new(env!("CARGO_BIN_EXE_hyjack-to-hydrogen"))
-      .args(args)
+      .args(*args)
       .output()
       .unwrap();
-    assert!(!output.status.success());
-    assert!(output.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("usage:"));
+    assert!(!output.status.success(), "{reason}: {args:?}");
+    assert!(output.stdout.is_empty(), "{reason}: {args:?}");
+    assert!(
+      String::from_utf8_lossy(&output.stderr).contains("usage:"),
+      "{reason}: {args:?}"
+    );
+    assert!(!Path::new(destination).exists(), "{reason}: {args:?}");
   }
 }
