@@ -20,7 +20,10 @@ use crate::state::pattern::{
   TrackColumn, Velocity,
 };
 use crate::state::sequence::Sequence;
-use crate::utils::{Adjustable, TwoDigits, fresh_name, nonzero_len};
+use crate::utils::{Adjustable, NonEmptyExt, TwoDigits, fresh_name, nonzero_len};
+
+pub(crate) const DELETE_LAST_SONG_PATTERN_ERROR: &str =
+  "Deleting this pattern would make the song empty.";
 
 #[derive(Serialize, Deserialize)]
 pub struct AppState {
@@ -393,6 +396,59 @@ impl AppState {
     }
     self.sequence.focus_index += 1;
     self.patterns.push(pattern);
+  }
+
+  pub fn can_delete_focused_pattern(&self) -> bool {
+    let title = &self.sequence.titles[self.sequence.focus_index];
+    self
+      .sequence
+      .titles
+      .iter()
+      .take(self.sequence.end_of_song + 1)
+      .any(|song_title| song_title != title)
+  }
+
+  /// Delete the focused pattern and all references, while keeping the song nonempty.
+  pub fn delete_focused_pattern(&mut self) -> Result<()> {
+    anyhow::ensure!(
+      self.can_delete_focused_pattern(),
+      DELETE_LAST_SONG_PATTERN_ERROR
+    );
+
+    let pattern_index = self.get_current_pattern_index();
+    let title = self.patterns[pattern_index].title.clone();
+    // Translate the focus and song boundary before removing any references.
+    let remaining_before = |index| {
+      self
+        .sequence
+        .titles
+        .iter()
+        .take(index)
+        .filter(|existing| **existing != title)
+        .count()
+    };
+    let preceding_titles = remaining_before(self.sequence.focus_index);
+    let remaining_song_titles = remaining_before(self.sequence.end_of_song + 1);
+
+    for index in (0..self.sequence.titles.len()).rev() {
+      if self.sequence.titles[index] == title {
+        self
+          .sequence
+          .titles
+          .remove(index)
+          .expect("deletion must leave a song title");
+      }
+    }
+    self
+      .patterns
+      .remove(pattern_index)
+      .expect("deletion must leave a song pattern");
+    self.sequence.focus_index = preceding_titles.min(self.sequence.titles.len() - 1);
+    self.sequence.end_of_song = remaining_song_titles - 1;
+    // Deleted references can invalidate the saved loop endpoints.
+    self.sequence.clear_loop_region();
+    self.refocus_pattern();
+    Ok(())
   }
 
   /// Create a new pattern from the song defaults and insert it below the focused sequence entry.
@@ -1127,6 +1183,73 @@ mod tests {
     assert_eq!(state.sequence.focus_index, 2);
     assert_eq!(state.sequence.end_of_song, 2);
     assert_eq!(state.sequence.pool_size(), 1);
+  }
+
+  #[test]
+  fn deleting_pattern_removes_all_song_and_pool_references_and_refocuses() {
+    let mut state = test_state();
+    state.pattern_defaults.num_rows = NonZero::new(4).unwrap();
+    state.insert_new_pattern();
+    state.sequence.titles = NonEmpty::from_vec(
+      [
+        "Pattern",
+        "New pattern",
+        "Pattern",
+        "New pattern",
+        "Pattern",
+      ]
+      .into_iter()
+      .map(str::to_owned)
+      .collect(),
+    )
+    .unwrap();
+    state.sequence.end_of_song = 2;
+    state.sequence.focus_index = 2;
+    state.focus.row_index = 3;
+    state.sequence.loop_region = Some((0, 2));
+
+    state.delete_focused_pattern().unwrap();
+
+    assert_eq!(
+      state.sequence.titles,
+      NonEmpty::from_vec(vec!["New pattern".to_owned(), "New pattern".to_owned()]).unwrap()
+    );
+    assert_eq!(state.sequence.end_of_song, 0);
+    assert_eq!(state.sequence.focus_index, 1);
+    assert_eq!(state.get_current_pattern().title, "New pattern");
+    assert_eq!(state.patterns.len(), 1);
+    assert_eq!(state.sequence.loop_region, None);
+    assert_eq!(state.focus.row_index, 3);
+  }
+
+  #[test]
+  fn deleting_pool_pattern_keeps_song_and_clamps_focus_and_row() {
+    let mut state = test_state();
+    state.pattern_defaults.num_rows = NonZero::new(4).unwrap();
+    state.insert_new_pattern();
+    state.sequence.end_of_song = 0;
+    state.focus.row_index = 3;
+
+    state.delete_focused_pattern().unwrap();
+
+    assert_eq!(state.sequence.titles, NonEmpty::new("Pattern".to_owned()));
+    assert_eq!(state.sequence.end_of_song, 0);
+    assert_eq!(state.sequence.focus_index, 0);
+    assert_eq!(state.focus.row_index, 0);
+  }
+
+  #[test]
+  fn deleting_pattern_is_blocked_if_all_song_entries_reference_it() {
+    let mut state = test_state();
+    state.insert_new_pattern();
+    state.sequence.end_of_song = 0;
+    state.sequence.focus_index = 0;
+    state.sequence.duplicate_focused_title();
+
+    assert!(state.delete_focused_pattern().is_err());
+    assert_eq!(state.patterns.len(), 2);
+    assert_eq!(state.sequence.titles.len(), 3);
+    assert_eq!(state.sequence.end_of_song, 1);
   }
 
   #[test]

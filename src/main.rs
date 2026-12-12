@@ -1,4 +1,5 @@
 use std::any::Any;
+use std::io::{BufRead, Write};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::{env, io};
@@ -57,6 +58,68 @@ impl TerminalCleanup {
     let _ = execute!(stdout, LeaveAlternateScreen, Show);
     self.restored = true;
   }
+
+  /// Enter the alternate screen and enable supported keyboard enhancements.
+  ///
+  /// Records a successful keyboard enhancement push so restoration can pop it.
+  /// Raw mode is managed separately by the caller.
+  fn enter_alternate_screen(
+    &mut self,
+    output: &mut impl Write,
+    keyboard_enhancement_supported: bool,
+  ) -> Result<()> {
+    execute!(output, EnterAlternateScreen)?;
+    if keyboard_enhancement_supported {
+      execute!(
+        output,
+        PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+      )?;
+      self.keyboard_enhancement_enabled = true;
+    }
+    Ok(())
+  }
+
+  /// Return to the TUI after restoring the normal terminal for input.
+  ///
+  /// Re-enables raw mode and the alternate screen, then clears the terminal for
+  /// a full redraw. Marks cleanup as needed before changing terminal state so
+  /// the fallback can run if any step fails.
+  fn resume(
+    &mut self,
+    terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
+    keyboard_enhancement_supported: bool,
+  ) -> Result<()> {
+    self.restored = false;
+    enable_raw_mode()?;
+    self.enter_alternate_screen(terminal.backend_mut(), keyboard_enhancement_supported)?;
+    terminal.clear()?;
+    Ok(())
+  }
+
+  fn confirm_pattern_deletion(
+    &mut self,
+    terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
+    keyboard_enhancement_supported: bool,
+    title: &str,
+    references: usize,
+  ) -> Result<bool> {
+    self.restore(terminal)?;
+    let prompt_result = prompt_pattern_deletion(
+      &mut io::stdin().lock(),
+      &mut io::stdout(),
+      title,
+      references,
+    );
+    // Resume even if input failed; report both errors if restoration also fails.
+    let resume_result = self.resume(terminal, keyboard_enhancement_supported);
+    match (prompt_result, resume_result) {
+      (Ok(confirmed), Ok(())) => Ok(confirmed),
+      (Err(error), Ok(())) | (Ok(_), Err(error)) => Err(error),
+      (Err(input_error), Err(resume_error)) => Err(anyhow::anyhow!(
+        "Confirmation failed: {input_error}; terminal restoration failed: {resume_error}"
+      )),
+    }
+  }
 }
 
 impl Drop for TerminalCleanup {
@@ -84,6 +147,28 @@ fn panic_payload_to_string(payload: &(dyn Any + Send)) -> String {
   } else {
     "unknown panic payload".to_string()
   }
+}
+
+fn prompt_pattern_deletion(
+  input: &mut impl BufRead,
+  output: &mut impl Write,
+  title: &str,
+  references: usize,
+) -> Result<bool> {
+  writeln!(
+    output,
+    "Delete pattern {title:?} and all {references} sequence reference(s)? This cannot be undone."
+  )?;
+  write!(output, "Delete? [y/N] ")?;
+  output.flush()?;
+  let mut answer = String::new();
+  if input.read_line(&mut answer)? == 0 {
+    anyhow::bail!("Terminal input ended while confirming pattern deletion");
+  }
+  Ok(matches!(
+    answer.trim().to_ascii_lowercase().as_str(),
+    "y" | "yes"
+  ))
 }
 
 fn main() -> Result<()> {
@@ -121,19 +206,24 @@ fn main() -> Result<()> {
     }
   };
   let mut stdout = io::stdout();
-  execute!(stdout, EnterAlternateScreen)?;
-  if keyboard_enhancement_supported {
-    execute!(
-      stdout,
-      PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
-    )?;
-    cleanup.keyboard_enhancement_enabled = true;
-  }
+  cleanup.enter_alternate_screen(&mut stdout, keyboard_enhancement_supported)?;
   let backend = CrosstermBackend::new(stdout);
   let mut terminal = Terminal::new(backend)?;
 
   let result = match panic::catch_unwind(AssertUnwindSafe(|| {
-    run_app(&mut terminal, &song_file_path, midi.as_mut())
+    run_app(
+      &mut terminal,
+      &song_file_path,
+      midi.as_mut(),
+      |terminal, title, references| {
+        cleanup.confirm_pattern_deletion(
+          terminal,
+          keyboard_enhancement_supported,
+          title,
+          references,
+        )
+      },
+    )
   })) {
     Ok(result) => result,
     Err(payload) => Err(anyhow::anyhow!(
@@ -146,4 +236,34 @@ fn main() -> Result<()> {
   cleanup.restore(&mut terminal)?;
 
   result
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn pattern_deletion_prompt_requires_explicit_confirmation() {
+    for (answer, expected) in [
+      ("y\n", true),
+      (" YES \n", true),
+      ("\n", false),
+      ("no\n", false),
+      ("anything\n", false),
+    ] {
+      let mut output = Vec::new();
+      assert_eq!(
+        prompt_pattern_deletion(&mut answer.as_bytes(), &mut output, "Verse", 2).unwrap(),
+        expected
+      );
+      let output = String::from_utf8(output).unwrap();
+      assert!(output.contains("\"Verse\""));
+      assert!(output.contains("2 sequence reference(s)"));
+    }
+  }
+
+  #[test]
+  fn pattern_deletion_prompt_reports_end_of_input() {
+    assert!(prompt_pattern_deletion(&mut &b""[..], &mut Vec::new(), "Verse", 1).is_err());
+  }
 }

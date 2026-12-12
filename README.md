@@ -214,6 +214,7 @@ Moving focus to the sequence panel clears the loop region.
   * `Ctrl+D` – Duplicate pattern
   * `Ctrl+Ins` – Insert a new pattern using the song's pattern defaults
   * `Delete` – Remove current title (moves to pool if it is the only reference)
+  * `Ctrl+Delete` – Delete the current pattern and all its song and pool references after confirmation; blocked if the song would become empty
   * `F2` – Rename pattern
   * `F4`/`Enter` – Switch to pattern panel
 

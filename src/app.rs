@@ -11,10 +11,10 @@ use ratatui::style::Style;
 use tui_scrollview::ScrollViewState;
 
 use crate::player::{MidiSink, Player};
-use crate::state::AppState;
 use crate::state::editor_settings::EditorSettingFocus;
 use crate::state::instruments::InstrumentIndex;
 use crate::state::pattern::{Effect, Semitone, TrackColumn};
+use crate::state::{AppState, DELETE_LAST_SONG_PATTERN_ERROR};
 use crate::ui::common::{Component, ComponentAction, UIMode};
 use crate::ui::component::input_dialog::InputDialog;
 use crate::ui::render::pattern::scroll_cursor_into_view;
@@ -51,6 +51,7 @@ struct HandleEventResult {
   /// Whether the event was handled by the UI. Intended for testing.
   handled: bool,
   quit: bool,
+  delete_pattern: bool,
   new_mode: Option<UIMode>,
   banner: Option<Banner>,
   dialog: Option<InputDialog<AppState>>,
@@ -127,6 +128,7 @@ fn handle_edit_sequence_event(
   let mut dialog: Option<InputDialog<AppState>> = None;
   let mut viewport_sync = ViewportSync::None;
   let mut handled = false;
+  let mut delete_pattern = false;
 
   match key.code {
     KeyCode::Up => {
@@ -192,6 +194,10 @@ fn handle_edit_sequence_event(
       state.insert_new_pattern();
       viewport_sync = ViewportSync::Sequence;
     }
+    KeyCode::Delete if key.modifiers == KeyModifiers::CONTROL => {
+      handled = true;
+      delete_pattern = true;
+    }
     KeyCode::Delete => {
       handled = true;
       let remove_error = state.sequence.soft_remove_focused_title();
@@ -219,6 +225,7 @@ fn handle_edit_sequence_event(
   HandleEventResult {
     handled,
     quit: false,
+    delete_pattern,
     new_mode,
     banner,
     dialog,
@@ -440,6 +447,7 @@ fn handle_edit_pattern_event(
   Ok(HandleEventResult {
     handled,
     quit: false,
+    delete_pattern: false,
     new_mode,
     banner: None,
     dialog,
@@ -996,6 +1004,82 @@ mod tests {
     player.start(state, &mut SilentMidiSink, now).unwrap();
     player.stop();
     player
+  }
+
+  #[test]
+  fn sequence_control_delete_requests_confirmation_without_removing_a_title() {
+    let mut state = minimal_song();
+    state.insert_new_pattern();
+    let mut player = Player::default();
+    let result = sequence_key(
+      &mut state,
+      &mut player,
+      KeyEvent::new(KeyCode::Delete, KeyModifiers::CONTROL),
+    );
+
+    assert!(result.handled);
+    assert!(result.delete_pattern);
+    assert_eq!(state.sequence.titles.len(), 2);
+    assert_eq!(state.patterns.len(), 2);
+  }
+
+  fn song_with_repeated_pattern_and_player() -> (AppState, Player) {
+    let mut state = minimal_song();
+    state.pattern_defaults.num_rows = std::num::NonZero::new(5).unwrap();
+    state.insert_new_pattern();
+    state.sequence.duplicate_focused_title();
+    state.focus.row_index = 4;
+    let player = stopped_player_at_focus(&state, Instant::now());
+    (state, player)
+  }
+
+  #[test]
+  fn declined_or_failed_pattern_confirmation_preserves_song() {
+    let (mut state, mut player) = song_with_repeated_pattern_and_player();
+
+    let (sync, _) = confirm_and_delete_pattern(&mut state, &mut player, |title, references| {
+      assert_eq!(title, "New pattern");
+      assert_eq!(references, 2);
+      Ok(false)
+    })
+    .unwrap();
+    assert_eq!(sync, ViewportSync::None);
+    assert_eq!(state.sequence.titles.len(), 3);
+    assert!(
+      confirm_and_delete_pattern(&mut state, &mut player, |_, _| anyhow::bail!(
+        "input failed"
+      ))
+      .is_err()
+    );
+    assert_eq!(state.sequence.titles.len(), 3);
+    assert_eq!(
+      (player.state().sequence_index, player.state().row_index),
+      (2, 4)
+    );
+  }
+
+  #[test]
+  fn confirmed_pattern_deletion_normalizes_stopped_player() {
+    let (mut state, mut player) = song_with_repeated_pattern_and_player();
+    let (sync, _) = confirm_and_delete_pattern(&mut state, &mut player, |_, _| Ok(true)).unwrap();
+    assert_eq!(sync, ViewportSync::PatternAndSequence);
+    assert_eq!(state.sequence.titles.len(), 1);
+    assert_eq!(
+      (player.state().sequence_index, player.state().row_index),
+      (0, 0)
+    );
+  }
+
+  #[test]
+  fn last_song_pattern_is_not_offered_for_deletion() {
+    let mut state = minimal_song();
+    let mut player = Player::default();
+    let (_, banner) = confirm_and_delete_pattern(&mut state, &mut player, |_, _| {
+      panic!("cannot delete the last song pattern")
+    })
+    .unwrap();
+    assert!(banner.unwrap().text.contains("song empty"));
+    assert_eq!(state.patterns.len(), 1);
   }
 
   #[test]
@@ -2276,6 +2360,7 @@ fn handle_edit_pattern_element_event(state: &mut AppState, key: KeyEvent) -> Han
   HandleEventResult {
     handled,
     quit: false,
+    delete_pattern: false,
     new_mode,
     banner: None,
     dialog: None,
@@ -2362,6 +2447,7 @@ fn handle_edit_settings_event(
   HandleEventResult {
     handled,
     quit: false,
+    delete_pattern: false,
     new_mode,
     banner: None,
     dialog: None,
@@ -2395,6 +2481,7 @@ fn handle_player_event(
   Ok(HandleEventResult {
     handled,
     quit: false,
+    delete_pattern: false,
     new_mode: None,
     banner: None,
     dialog: None,
@@ -2421,6 +2508,7 @@ fn handle_event(
     return Ok(HandleEventResult {
       handled,
       quit: false,
+      delete_pattern: false,
       new_mode: None,
       banner: None,
       dialog: None,
@@ -2432,6 +2520,7 @@ fn handle_event(
     return Ok(HandleEventResult {
       handled: false,
       quit: false,
+      delete_pattern: false,
       new_mode: None,
       banner: None,
       dialog: None,
@@ -2445,6 +2534,7 @@ fn handle_event(
       return Ok(HandleEventResult {
         handled: true,
         quit: false,
+        delete_pattern: false,
         new_mode: Some((**previous_mode).clone()),
         banner: None,
         dialog: None,
@@ -2456,6 +2546,7 @@ fn handle_event(
     return Ok(HandleEventResult {
       handled: true,
       quit: false,
+      delete_pattern: false,
       new_mode: Some(UIMode::Player {
         previous_mode: Box::new(mode.clone()),
       }),
@@ -2485,6 +2576,7 @@ fn handle_event(
     return Ok(HandleEventResult {
       handled: true,
       quit: false,
+      delete_pattern: false,
       new_mode: None,
       banner: Some(banner),
       dialog: None,
@@ -2496,6 +2588,7 @@ fn handle_event(
     return Ok(HandleEventResult {
       handled: true,
       quit: true,
+      delete_pattern: false,
       new_mode: None,
       banner: None,
       dialog: None,
@@ -2629,10 +2722,47 @@ fn poll_and_process_playback(
   Ok((input_ready, ticked))
 }
 
+fn confirm_and_delete_pattern(
+  state: &mut AppState,
+  player: &mut Player,
+  confirm: impl FnOnce(&str, usize) -> Result<bool>,
+) -> Result<(ViewportSync, Option<Banner>)> {
+  if !state.can_delete_focused_pattern() {
+    return Ok((
+      ViewportSync::None,
+      Some(Banner::with_timeout(
+        DELETE_LAST_SONG_PATTERN_ERROR.to_owned(),
+        ERROR_BANNER_STYLE,
+        SAVE_BANNER_TIMEOUT,
+      )),
+    ));
+  }
+
+  let title = &state.get_current_pattern().title;
+  let references = state
+    .sequence
+    .titles
+    .iter()
+    .filter(|existing| *existing == title)
+    .count();
+  if !confirm(title, references)? {
+    return Ok((ViewportSync::None, None));
+  }
+
+  state.delete_focused_pattern()?;
+  player.normalize_position(state);
+  Ok((ViewportSync::PatternAndSequence, None))
+}
+
 pub fn run_app(
   terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
   song_file_path: &Path,
   midi: &mut dyn MidiSink,
+  mut confirm_delete: impl FnMut(
+    &mut Terminal<CrosstermBackend<io::Stdout>>,
+    &str,
+    usize,
+  ) -> Result<bool>,
 ) -> Result<()> {
   let mut state = AppState::load_from_file(song_file_path)?;
   let mut mode = UIMode::EditPattern;
@@ -2703,11 +2833,21 @@ pub fn run_app(
         break;
       }
 
-      let viewport_sync = if result.handled {
+      let mut viewport_sync = if result.handled {
         result.viewport_sync
       } else {
         ViewportSync::None
       };
+      if result.delete_pattern {
+        let (sync, error_banner) =
+          confirm_and_delete_pattern(&mut state, &mut player, |title, references| {
+            confirm_delete(terminal, title, references)
+          })?;
+        viewport_sync = sync;
+        if error_banner.is_some() {
+          banner = error_banner;
+        }
+      }
       let mode_changed = result.new_mode.is_some();
       if let Some(new_mode) = result.new_mode {
         mode = new_mode;
