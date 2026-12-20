@@ -195,6 +195,7 @@ impl TerminalSession {
     start: usize,
     default: Option<usize>,
   ) -> Result<usize> {
+    // Validate before leaving the TUI as well as when called without a session.
     validate_choices(choices, start, default)?;
     self.prompt(terminal, keyboard_enhancement_supported, || {
       prompt_choice(
@@ -350,7 +351,7 @@ mod tests {
   }
 
   #[test]
-  fn choice_prompt_retries_invalid_input_and_reports_errors() {
+  fn choice_prompt_retries_invalid_input() {
     let mut output = Vec::new();
     let choices = ["First", "Second"];
     assert_eq!(
@@ -372,7 +373,17 @@ mod tests {
         .count(),
       3
     );
+  }
+
+  #[test]
+  fn choice_prompt_reports_end_of_input() {
+    let choices = ["First", "Second"];
     assert!(prompt_choice(&mut &b""[..], &mut Vec::new(), "Choose:", &choices, 1, None).is_err());
+  }
+
+  #[test]
+  fn choice_prompt_rejects_invalid_configuration() {
+    let choices = ["First", "Second"];
     assert!(
       prompt_choice(
         &mut &b"\n"[..],

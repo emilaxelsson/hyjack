@@ -67,6 +67,7 @@ pub struct AppState {
   velocity_digit_entry: Option<DigitEntry>,
   #[serde(skip, default)]
   effect_digit_entry: Option<DigitEntry>,
+  // Sticky after an applied edit, even if later edits restore the saved contents.
   #[serde(skip, default)]
   unsaved_changes: bool,
 }

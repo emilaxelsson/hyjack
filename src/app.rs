@@ -1051,6 +1051,12 @@ mod tests {
     player
   }
 
+  fn song_with_unsaved_changes() -> AppState {
+    let mut state = minimal_song();
+    state.rename_song("Changed".to_owned()).unwrap();
+    state
+  }
+
   #[test]
   fn quit_without_changes_does_not_prompt() {
     let mut state = minimal_song();
@@ -1062,11 +1068,10 @@ mod tests {
   }
 
   #[test]
-  fn quit_can_save_or_discard_unsaved_changes() {
+  fn quitting_can_discard_unsaved_changes() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("song.json");
-    let mut state = minimal_song();
-    state.rename_song("Changed".to_owned()).unwrap();
+    let mut state = song_with_unsaved_changes();
 
     assert!(matches!(
       save_before_quit(&mut state, &path, |choices| {
@@ -1078,6 +1083,13 @@ mod tests {
     ));
     assert!(state.has_unsaved_changes());
     assert!(!path.exists());
+  }
+
+  #[test]
+  fn quitting_can_save_unsaved_changes() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("song.json");
+    let mut state = song_with_unsaved_changes();
 
     assert!(matches!(
       save_before_quit(&mut state, &path, |_| Ok(0)).unwrap(),
@@ -1113,8 +1125,7 @@ mod tests {
   #[test]
   fn failed_save_before_quit_preserves_changes_and_reports_error() {
     let directory = tempfile::tempdir().unwrap();
-    let mut state = minimal_song();
-    state.rename_song("Changed".to_owned()).unwrap();
+    let mut state = song_with_unsaved_changes();
 
     let QuitOutcome::SaveFailed(banner) =
       save_before_quit(&mut state, directory.path(), |_| Ok(0)).unwrap()
