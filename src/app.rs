@@ -466,6 +466,7 @@ mod tests {
 
   use super::*;
   use crate::player::{MIDI_NOTE_ON, MIDI_PROGRAM_CHANGE, SilentMidiSink};
+  use crate::state::instruments::{InstrumentMetadata, InstrumentName, Instruments};
   use crate::state::minimal_song;
   use crate::state::pattern::{Effect, Note, Octave, Slot, Track, TrackColumn, Velocity};
 
@@ -583,6 +584,19 @@ mod tests {
       }
     }
     state.sequence.end_of_song = 4;
+    state
+  }
+
+  fn layered_navigation_song() -> AppState {
+    let mut state = navigation_song();
+    state.instruments = Instruments::DirectMapped(vec![InstrumentMetadata {
+      name: InstrumentName("Layered".to_owned()),
+      velocity_boundaries: vec![0.2, 0.4, 0.8],
+    }]);
+    let mut note = state.patterns[0].get_note(0, 0).unwrap();
+    // Saving snaps 70 to the nearest layer midpoint, 60.
+    note.velocity = Velocity(70);
+    state.patterns[0].set_note(0, 0, note);
     state
   }
 
@@ -924,13 +938,14 @@ mod tests {
   #[test]
   /// Saving in player mode should persist the song without stopping or rescheduling playback.
   fn ctrl_s_saves_while_playing() {
-    let mut state = navigation_song();
+    let mut state = layered_navigation_song();
     state
       .rename_song("Saved during playback".to_owned())
       .unwrap();
     let mut player = Player::default();
-    let mut midi = SilentMidiSink;
+    let mut midi = RecordingMidiSink(Vec::new());
     player.start(&state, &mut midi, Instant::now()).unwrap();
+    midi.0.clear();
     let deadline = player.next_deadline();
     let timestamp = std::time::SystemTime::now()
       .duration_since(std::time::UNIX_EPOCH)
@@ -958,16 +973,26 @@ mod tests {
     assert!(result.new_mode.is_none());
     assert!(result.banner.unwrap().text.starts_with("Saved "));
     assert_eq!(loaded.song_title(), "Saved during playback");
+    assert_eq!(
+      state.patterns[0].get_note(0, 0).unwrap().velocity,
+      Velocity(60)
+    );
+    assert_eq!(
+      loaded.patterns[0].get_note(0, 0).unwrap().velocity,
+      Velocity(60)
+    );
+    assert!(midi.0.is_empty());
     assert_eq!(player.next_deadline(), deadline);
   }
 
   #[test]
   /// A failed save must be reported without leaving player mode or interrupting playback.
   fn ctrl_s_reports_save_errors_while_playing() {
-    let mut state = navigation_song();
+    let mut state = layered_navigation_song();
     let mut player = Player::default();
-    let mut midi = SilentMidiSink;
+    let mut midi = RecordingMidiSink(Vec::new());
     player.start(&state, &mut midi, Instant::now()).unwrap();
+    midi.0.clear();
     let deadline = player.next_deadline();
 
     // A directory cannot be written as a song file, so this exercises the error banner.
@@ -984,6 +1009,11 @@ mod tests {
     assert!(!result.quit);
     assert!(result.new_mode.is_none());
     assert!(result.banner.unwrap().text.starts_with("Failure saving "));
+    assert_eq!(
+      state.patterns[0].get_note(0, 0).unwrap().velocity,
+      Velocity(60)
+    );
+    assert!(midi.0.is_empty());
     assert_eq!(player.next_deadline(), deadline);
   }
 

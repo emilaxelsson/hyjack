@@ -17,10 +17,10 @@ use crate::state::edit::{Command, SequenceEdit, SlotEdit, SlotTarget, Transactio
 use crate::state::editor_settings::EditorSettings;
 use crate::state::instruments::{InstrumentIndex, Instruments};
 use crate::state::pattern::{
-  Effect, Focus, Note, Pattern, PatternBounds, PatternDefaults, Slot, TrackColumn, Velocity,
+  Effect, Focus, Note, Pattern, PatternBounds, PatternDefaults, TrackColumn, Velocity,
 };
 #[cfg(test)]
-use crate::state::pattern::{Octave, Semitone, Track};
+use crate::state::pattern::{Octave, Semitone, Slot, Track};
 use crate::state::sequence::Sequence;
 use crate::utils::{TwoDigits, nonzero_len};
 
@@ -127,30 +127,20 @@ impl AppState {
   }
 
   pub fn save_to_file(&mut self, path: &Path) -> Result<()> {
-    self.prune_empty_tracks();
-    self.prune_empty_notes();
-    self.snap_note_velocities();
+    self.normalize_for_save()?;
     let json = serde_json::to_string_pretty(self)?;
     std::fs::write(path, json)?;
     Ok(())
   }
 
-  fn snap_note_velocities(&mut self) {
-    for pattern in self.patterns.iter_mut() {
-      for track in &mut pattern.tracks {
-        for slot in track.notes.iter_mut().flatten() {
-          if let Slot::Note(note) = slot
-            && note.velocity.0 != 0
-          {
-            // Zero represents note-off; rounding a narrow layer must not turn a note into one.
-            note.velocity = self
-              .instruments
-              .snap_velocity(note.instrument, note.velocity);
-            note.velocity.0 = note.velocity.0.max(1);
-          }
-        }
-      }
-    }
+  /// Prune empty storage and apply semantic save normalization before writing.
+  ///
+  /// The returned transaction records velocity changes, but not storage compaction.
+  /// Normalization happens before serialization and persists even if writing fails.
+  pub fn normalize_for_save(&mut self) -> Result<Option<Transaction>> {
+    self.prune_empty_tracks();
+    self.prune_empty_notes();
+    self.execute(Command::NormalizeVelocities)
   }
 
   pub fn prune_empty_tracks(&mut self) {
@@ -618,6 +608,7 @@ mod tests {
   use std::path::PathBuf;
 
   use super::*;
+  use crate::state::edit::Event;
   use crate::state::instruments::{InstrumentIndex, InstrumentMetadata, InstrumentName};
   use crate::state::pattern::{Effect, Octave, Semitone, Track};
 
@@ -665,6 +656,29 @@ mod tests {
       velocity: Velocity(velocity),
       ..template.clone()
     }))
+  }
+
+  fn sparse_layered_state() -> AppState {
+    let mut state = layered_test_state();
+    let note = state.patterns[0].get_note(0, 0).unwrap();
+    state.patterns[0].num_rows = NonZero::new(4).unwrap();
+    // Both notes need snapping; trailing empty storage is compacted without events.
+    state.patterns[0].tracks[0].notes =
+      vec![note_slot(&note, 0, 70), note_slot(&note, 0, 20), None];
+    state.patterns[0].tracks.push(Track { notes: vec![None] });
+    state.track_titles.push("Empty track".to_owned());
+    state.sequence.titles.push("Pattern".to_owned());
+    state.sequence.end_of_song = 1;
+    state
+  }
+
+  fn single_layered_note_with_empty_storage(velocity: u8) -> AppState {
+    let mut state = layered_test_state();
+    let note = state.patterns[0].get_note(0, 0).unwrap();
+    state.patterns[0].num_rows = NonZero::new(2).unwrap();
+    state.patterns[0].tracks[0].notes = vec![note_slot(&note, 0, velocity), None];
+    state.patterns[0].tracks.push(Track { notes: vec![] });
+    state
   }
 
   #[test]
@@ -771,6 +785,119 @@ mod tests {
         );
       }
     }
+  }
+
+  #[test]
+  fn save_normalization_records_and_replays_only_semantic_changes() {
+    let mut state = sparse_layered_state();
+    let directory = tempfile::tempdir().unwrap();
+    let snapshot_path = directory.path().join("snapshot.json");
+    std::fs::write(&snapshot_path, serde_json::to_string(&state).unwrap()).unwrap();
+
+    let transaction = state.normalize_for_save().unwrap().unwrap();
+    let events = transaction.events().collect::<Vec<_>>();
+    assert_eq!(events.len(), 2);
+    for (event, row, before, after) in [(events[0], 0, 70, 60), (events[1], 1, 20, 10)] {
+      assert!(matches!(
+        event,
+        Event::SlotChanged {
+          target: SlotTarget { pattern_index: 0, track_index: 0, row_index },
+          before: Some(Slot::Note(previous)),
+          after: Some(Slot::Note(normalized)),
+          ..
+        } if *row_index == row && previous.velocity == Velocity(before)
+          && normalized.velocity == Velocity(after)
+      ));
+    }
+    assert_eq!(state.patterns[0].tracks.len(), 1);
+    assert_eq!(state.patterns[0].tracks[0].notes.len(), 2);
+    assert!(state.normalize_for_save().unwrap().is_none());
+    // A later pattern event must replay even though compaction had no event.
+    let rename = state
+      .execute(Command::RenamePattern {
+        pattern_index: 0,
+        title: "Renamed".to_owned(),
+      })
+      .unwrap()
+      .unwrap();
+
+    let mut replay = AppState::load_from_file(&snapshot_path).unwrap();
+    replay.sequence.focus_index = 1;
+    replay.focus.row_index = 3;
+    replay.apply_transaction(&transaction).unwrap();
+    for row in 0..2 {
+      assert_eq!(
+        replay.patterns[0].get_slot(row, 0),
+        state.patterns[0].get_slot(row, 0)
+      );
+    }
+    assert_eq!(replay.patterns[0].tracks.len(), 2);
+    assert_eq!(replay.patterns[0].tracks[0].notes.len(), 3);
+    assert_eq!(replay.sequence.focus_index, 1);
+    assert_eq!(replay.focus.row_index, 3);
+    replay.apply_transaction(&rename).unwrap();
+    assert_eq!(replay.patterns, state.patterns);
+    assert_eq!(replay.sequence.titles, state.sequence.titles);
+  }
+
+  #[test]
+  fn pattern_replay_rejects_semantic_changes_after_save_normalization() {
+    let mut state = sparse_layered_state();
+    let mut stale_pattern = state.clone();
+    let transaction = state.normalize_for_save().unwrap().unwrap();
+    let rename = state
+      .execute(Command::RenamePattern {
+        pattern_index: 0,
+        title: "Renamed".to_owned(),
+      })
+      .unwrap()
+      .unwrap();
+    stale_pattern.apply_transaction(&transaction).unwrap();
+    let note = stale_pattern.patterns[0].get_note(1, 0).unwrap();
+    stale_pattern.patterns[0].tracks[0].notes[1] = note_slot(&note, 0, 99);
+    let before = serde_json::to_value(&stale_pattern).unwrap();
+    assert!(stale_pattern.apply_transaction(&rename).is_err());
+    assert_eq!(serde_json::to_value(&stale_pattern).unwrap(), before);
+  }
+
+  #[test]
+  fn save_normalization_replay_rejects_stale_slots_atomically() {
+    let mut state = sparse_layered_state();
+    let mut stale = state.clone();
+    let transaction = state.normalize_for_save().unwrap().unwrap();
+    let note = stale.patterns[0].get_note(1, 0).unwrap();
+    // Make the second event stale to ensure the first one is rolled back.
+    stale.patterns[0].tracks[0].notes[1] = note_slot(&note, 0, 99);
+    let before = serde_json::to_value(&stale).unwrap();
+    assert!(stale.apply_transaction(&transaction).is_err());
+    assert_eq!(serde_json::to_value(&stale).unwrap(), before);
+  }
+
+  #[test]
+  fn save_compaction_without_velocity_changes_produces_no_transaction() {
+    let mut state = single_layered_note_with_empty_storage(60);
+
+    assert!(state.normalize_for_save().unwrap().is_none());
+    assert_eq!(state.patterns[0].tracks.len(), 1);
+    assert_eq!(state.patterns[0].tracks[0].notes.len(), 1);
+    assert_eq!(
+      state.patterns[0].get_note(0, 0).unwrap().velocity,
+      Velocity(60)
+    );
+  }
+
+  #[test]
+  fn failed_save_still_normalizes_editor() {
+    let mut state = single_layered_note_with_empty_storage(70);
+    let directory = tempfile::tempdir().unwrap();
+
+    assert!(state.save_to_file(directory.path()).is_err());
+    assert_eq!(state.patterns[0].tracks.len(), 1);
+    assert_eq!(state.patterns[0].tracks[0].notes.len(), 1);
+    assert_eq!(
+      state.patterns[0].get_note(0, 0).unwrap().velocity,
+      Velocity(60)
+    );
   }
 
   #[test]

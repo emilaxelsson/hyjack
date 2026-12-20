@@ -75,6 +75,7 @@ pub enum Command {
   DuplicatePattern { sequence_index: usize },
   DeletePattern { sequence_index: usize },
   RenamePattern { pattern_index: usize, title: String },
+  NormalizeVelocities,
 }
 
 /// A concrete document change, independent of editor focus and external effects.
@@ -167,8 +168,44 @@ impl Command {
         )
       }
       Self::DeletePattern { sequence_index } => prepare_pattern_deletion(state, sequence_index),
+      Self::NormalizeVelocities => Ok(prepare_velocity_normalization(state)),
     }
   }
+}
+
+fn prepare_velocity_normalization(state: &AppState) -> Option<Transaction> {
+  let mut events = Vec::new();
+  for (pattern_index, pattern) in state.patterns.iter().enumerate() {
+    for (track_index, track) in pattern.tracks.iter().enumerate() {
+      for (row_index, slot) in track.notes.iter().enumerate() {
+        let Some(Slot::Note(note)) = slot else {
+          continue;
+        };
+        if note.velocity.0 == 0 {
+          continue;
+        }
+        let mut normalized = note.clone();
+        normalized.velocity = state
+          .instruments
+          .snap_velocity(note.instrument, note.velocity);
+        // Zero represents note-off, even when a layer midpoint rounds to zero.
+        normalized.velocity.0 = normalized.velocity.0.max(1);
+        if normalized != *note {
+          events.push(Event::SlotChanged {
+            target: SlotTarget {
+              pattern_index,
+              row_index,
+              track_index,
+            },
+            pattern_title: pattern.title.clone(),
+            before: slot.clone(),
+            after: Some(Slot::Note(normalized)),
+          });
+        }
+      }
+    }
+  }
+  NonEmpty::from_vec(events).map(|events| Transaction { events })
 }
 
 fn pattern_title_available(state: &AppState, title: &str, except: Option<usize>) -> bool {
@@ -342,6 +379,39 @@ fn sequence_event(before: &Sequence, after: &Sequence) -> Option<Event> {
   let before = SequenceDocument::from(before);
   let after = SequenceDocument::from(after);
   (before != after).then_some(Event::SequenceChanged { before, after })
+}
+
+// Save compaction is not recorded, so replayed pattern events must compare
+// document contents without treating trailing empty storage as a stale edit.
+fn pattern_document_eq(left: &Pattern, right: &Pattern) -> bool {
+  fn populated_tracks(pattern: &Pattern) -> &[Track] {
+    let len = pattern
+      .tracks
+      .iter()
+      .rposition(|track| track.notes.iter().any(Option::is_some))
+      .map_or(0, |index| index + 1);
+    &pattern.tracks[..len]
+  }
+
+  fn populated_notes(track: &Track) -> &[Option<Slot>] {
+    let len = track
+      .notes
+      .iter()
+      .rposition(Option::is_some)
+      .map_or(0, |index| index + 1);
+    &track.notes[..len]
+  }
+
+  let left_tracks = populated_tracks(left);
+  let right_tracks = populated_tracks(right);
+  left.title == right.title
+    && left.num_rows == right.num_rows
+    && left.rows_per_beat == right.rows_per_beat
+    && left_tracks.len() == right_tracks.len()
+    && left_tracks
+      .iter()
+      .zip(right_tracks)
+      .all(|(left, right)| populated_notes(left) == populated_notes(right))
 }
 
 pub(super) fn edit_sequence(
@@ -575,7 +645,10 @@ impl Transaction {
           }
           (Some(before), after) => {
             ensure!(
-              state.patterns.get(*index) == Some(before),
+              state
+                .patterns
+                .get(*index)
+                .is_some_and(|pattern| pattern_document_eq(pattern, before)),
               "Pattern has changed since the edit was prepared"
             );
             if let Some(after) = after {
