@@ -58,7 +58,7 @@ impl Adjustable for Velocity {
   }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Note {
   pub octave: Octave,
   pub semitone: Semitone,
@@ -68,7 +68,7 @@ pub struct Note {
   pub effect: Option<Effect>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Slot {
   Note(Note),

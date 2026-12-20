@@ -13,16 +13,17 @@ use anyhow::Result;
 use nonempty::NonEmpty;
 use serde::{Deserialize, Serialize};
 
-use crate::state::edit::{Command, Transaction};
+use crate::state::edit::{Command, SlotEdit, SlotTarget, Transaction};
 use crate::state::editor_settings::EditorSettings;
 use crate::state::instruments::{InstrumentIndex, Instruments};
 use crate::state::name::normalize_and_validate_name;
 use crate::state::pattern::{
-  Effect, Focus, Note, Octave, Pattern, PatternBounds, PatternDefaults, Semitone, Slot, Track,
-  TrackColumn, Velocity,
+  Effect, Focus, Note, Pattern, PatternBounds, PatternDefaults, Slot, TrackColumn, Velocity,
 };
+#[cfg(test)]
+use crate::state::pattern::{Octave, Semitone, Track};
 use crate::state::sequence::Sequence;
-use crate::utils::{Adjustable, NonEmptyExt, TwoDigits, fresh_name, nonzero_len};
+use crate::utils::{NonEmptyExt, TwoDigits, fresh_name, nonzero_len};
 
 pub(crate) const DELETE_LAST_SONG_PATTERN_ERROR: &str =
   "Deleting this pattern would make the song empty.";
@@ -195,6 +196,10 @@ impl AppState {
 
   /// Apply a prepared transaction atomically, rejecting changes based on stale state.
   pub fn apply_transaction(&mut self, transaction: &Transaction) -> Result<()> {
+    // A single event validates before mutating; only compound edits need a staged clone.
+    if transaction.events().nth(1).is_none() {
+      return transaction.apply_to(self);
+    }
     let mut staged = self.clone();
     transaction.apply_to(&mut staged)?;
     *self = staged;
@@ -500,24 +505,8 @@ impl AppState {
   }
 
   /// Set the note at the current pattern focus, preserving an existing effect.
-  pub fn set_focused_note(&mut self, mut note: Note) {
-    if self.focus.track_index >= self.track_titles.len() {
-      return;
-    }
-    let pattern_index = self.get_current_pattern_index();
-    let Some(pattern) = self.patterns.get_mut(pattern_index) else {
-      return;
-    };
-    while pattern.tracks.len() <= self.focus.track_index {
-      pattern.tracks.push(Track { notes: vec![] });
-    }
-    if let Some(effect) = pattern
-      .get_slot(self.focus.row_index, self.focus.track_index)
-      .and_then(|slot| slot.effect())
-    {
-      note.effect = Some(effect);
-    }
-    pattern.set_note(self.focus.row_index, self.focus.track_index, note);
+  pub fn set_focused_note(&mut self, note: Note) {
+    self.edit_focused_slot(SlotEdit::SetNote(note));
   }
 
   /// Copy the focused note's octave, velocity, and instrument to the editor settings.
@@ -536,193 +525,81 @@ impl AppState {
 
   /// Remove the focused note while preserving its effect.
   pub fn remove_focused_note(&mut self) {
-    let pattern_index = self.get_current_pattern_index();
-    let Some(pattern) = self.patterns.get_mut(pattern_index) else {
-      return;
-    };
-    match pattern.get_slot(self.focus.row_index, self.focus.track_index) {
-      Some(Slot::Note(note)) => match note.effect {
-        Some(effect) => pattern.set_slot(
-          self.focus.row_index,
-          self.focus.track_index,
-          Slot::OnlyEffect(effect),
-        ),
-        None => pattern.remove_note(self.focus.row_index, self.focus.track_index),
-      },
-      Some(Slot::OnlyEffect(_)) | None => {}
-    }
+    self.edit_focused_slot(SlotEdit::RemoveNote);
   }
 
   /// Remove the entire slot at the current pattern focus.
   pub fn clear_focused_slot(&mut self) {
-    let pattern_index = self.get_current_pattern_index();
-    let Some(pattern) = self.patterns.get_mut(pattern_index) else {
-      return;
-    };
-    pattern.remove_note(self.focus.row_index, self.focus.track_index);
+    self.edit_focused_slot(SlotEdit::Clear);
   }
 
   /// Adjust the value in the focused pattern column.
   pub fn adjust_focused_note(&mut self, increase: bool, small_step: bool) {
-    let pattern_index = self.get_current_pattern_index();
-    let Some(pattern) = self.patterns.get_mut(pattern_index) else {
-      return;
-    };
-    let Some(mut slot) = pattern.get_slot(self.focus.row_index, self.focus.track_index) else {
-      return;
-    };
-
-    match (&mut slot, self.focus.track_column) {
-      (Slot::Note(note), TrackColumn::Note) => {
-        note.adjust((), increase, small_step);
-      }
-      (Slot::Note(note), TrackColumn::Instrument) => {
-        let max_instrument = self.instruments.max_index().unwrap_or(InstrumentIndex(0));
-        note.instrument.adjust(max_instrument, increase, small_step);
-      }
-      (Slot::Note(note), TrackColumn::Velocity) => {
-        self
-          .instruments
-          .adjust_velocity(note.instrument, &mut note.velocity, increase, small_step);
-      }
-      (slot, TrackColumn::Effect) => {
-        if let Some(effect) = slot.effect_mut() {
-          let value = effect.value_mut();
-          let step = if small_step { 1 } else { 10 };
-          let adjusted = if increase {
-            value.get().saturating_add(step)
-          } else {
-            value.get().saturating_sub(step)
-          };
-          *value = TwoDigits::new(adjusted.min(99)).unwrap();
-        }
-      }
-      (Slot::OnlyEffect(_), _) => {}
-    }
-
-    pattern.set_slot(self.focus.row_index, self.focus.track_index, slot);
+    self.edit_focused_slot(SlotEdit::Adjust {
+      column: self.focus.track_column,
+      increase,
+      small_step,
+    });
   }
 
   /// Set the value in the focused pattern column to its minimum or maximum.
   pub fn set_focused_note_to_bound(&mut self, maximum: bool) {
-    let pattern_index = self.get_current_pattern_index();
-    let Some(pattern) = self.patterns.get_mut(pattern_index) else {
-      return;
-    };
-    let Some(mut slot) = pattern.get_slot(self.focus.row_index, self.focus.track_index) else {
-      return;
-    };
-
-    match (&mut slot, self.focus.track_column) {
-      (Slot::Note(note), TrackColumn::Note) => {
-        note.octave = Octave(if maximum { Note::MAX_OCTAVE } else { 0 });
-        note.semitone = Semitone(if maximum { Note::MAX_SEMITONE } else { 0 });
-      }
-      (Slot::Note(note), TrackColumn::Instrument) => {
-        note.instrument = if maximum {
-          self.instruments.max_index().unwrap_or(InstrumentIndex(0))
-        } else {
-          InstrumentIndex(0)
-        };
-      }
-      (Slot::Note(note), TrackColumn::Velocity) => {
-        note.velocity = Velocity(if maximum { Velocity::MAX } else { 0 });
-      }
-      (slot, TrackColumn::Effect) => {
-        if let Some(effect) = slot.effect_mut() {
-          *effect.value_mut() = TwoDigits::new(if maximum { 99 } else { 0 }).unwrap();
-        }
-      }
-      (Slot::OnlyEffect(_), _) => {}
-    }
-
-    pattern.set_slot(self.focus.row_index, self.focus.track_index, slot);
+    self.edit_focused_slot(SlotEdit::SetBound {
+      column: self.focus.track_column,
+      maximum,
+    });
   }
 
   /// Set the instrument of the focused note from a digit typed in the pattern editor.
   pub fn set_focused_note_instrument_digit(&mut self, digit: u8, now: Instant) {
     let instrument = enter_digit(&mut self.instrument_digit_entry, digit, now);
 
-    let pattern_index = self.get_current_pattern_index();
-    let Some(pattern) = self.patterns.get_mut(pattern_index) else {
-      return;
-    };
-    let Some(mut note) = pattern.get_note(self.focus.row_index, self.focus.track_index) else {
-      return;
-    };
-
-    note.instrument = InstrumentIndex(instrument);
-    pattern.set_note(self.focus.row_index, self.focus.track_index, note);
+    self.edit_focused_slot(SlotEdit::SetInstrument(InstrumentIndex(instrument)));
   }
 
   /// Set the velocity of the focused note from a digit typed in the pattern editor.
   pub fn set_focused_note_velocity_digit(&mut self, digit: u8, now: Instant) {
     let velocity = enter_digit(&mut self.velocity_digit_entry, digit, now);
 
-    let pattern_index = self.get_current_pattern_index();
-    let Some(pattern) = self.patterns.get_mut(pattern_index) else {
-      return;
-    };
-    let Some(mut note) = pattern.get_note(self.focus.row_index, self.focus.track_index) else {
-      return;
-    };
-
-    note.velocity = Velocity(velocity);
-    pattern.set_note(self.focus.row_index, self.focus.track_index, note);
+    self.edit_focused_slot(SlotEdit::SetVelocity(Velocity(velocity)));
   }
 
   /// Replace the focused slot's effect and start a fresh effect digit entry.
   pub fn set_focused_note_effect(&mut self, effect: Option<Effect>) {
     self.effect_digit_entry = None;
-    if self.focus.track_index >= self.track_titles.len() {
-      return;
-    }
-    let pattern_index = self.get_current_pattern_index();
-    let Some(pattern) = self.patterns.get_mut(pattern_index) else {
-      return;
-    };
-    match (
-      pattern.get_slot(self.focus.row_index, self.focus.track_index),
-      effect,
-    ) {
-      (Some(Slot::Note(mut note)), effect) => {
-        note.effect = effect;
-        pattern.set_note(self.focus.row_index, self.focus.track_index, note);
-      }
-      (_, Some(effect)) => {
-        while pattern.tracks.len() <= self.focus.track_index {
-          pattern.tracks.push(Track { notes: vec![] });
-        }
-        pattern.set_slot(
-          self.focus.row_index,
-          self.focus.track_index,
-          Slot::OnlyEffect(effect),
-        );
-      }
-      (Some(Slot::OnlyEffect(_)), None) => {
-        pattern.remove_note(self.focus.row_index, self.focus.track_index);
-      }
-      (None, None) => {}
-    }
+    self.edit_focused_slot(SlotEdit::SetEffect(effect));
   }
 
   /// Set the focused effect value from a digit typed in the pattern editor.
   pub fn set_focused_note_effect_digit(&mut self, digit: u8, now: Instant) {
     assert!(digit <= 9, "effect digit must be between 0 and 9");
-    let pattern_index = self.get_current_pattern_index();
-    let Some(pattern) = self.patterns.get_mut(pattern_index) else {
+    if self
+      .get_current_pattern()
+      .get_slot(self.focus.row_index, self.focus.track_index)
+      .and_then(|slot| slot.effect())
+      .is_none()
+    {
       return;
-    };
-    let Some(mut slot) = pattern.get_slot(self.focus.row_index, self.focus.track_index) else {
-      return;
-    };
-    let Some(effect) = slot.effect_mut() else {
-      return;
-    };
+    }
 
     let value = enter_digit(&mut self.effect_digit_entry, digit, now);
-    *effect.value_mut() = TwoDigits::new(value).unwrap();
-    pattern.set_slot(self.focus.row_index, self.focus.track_index, slot);
+    self.edit_focused_slot(SlotEdit::SetEffectValue(TwoDigits::new(value).unwrap()));
+  }
+
+  fn edit_focused_slot(&mut self, edit: SlotEdit) {
+    let target = SlotTarget {
+      pattern_index: self.get_current_pattern_index(),
+      row_index: self.focus.row_index,
+      track_index: self.focus.track_index,
+    };
+    if target.row_index >= self.patterns[target.pattern_index].num_rows.get()
+      || target.track_index >= self.track_titles.len()
+    {
+      return;
+    }
+    self
+      .execute(Command::EditSlot { target, edit })
+      .expect("a focused slot edit must apply to the state it was prepared from");
   }
 
   pub fn step_rows(&mut self) {
