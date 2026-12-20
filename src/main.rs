@@ -11,6 +11,7 @@ use crossterm::terminal::{
 };
 use hyjack::app::run_app;
 use hyjack::player::select_midi_sink;
+use hyjack::state::AppState;
 use hyjack::terminal::TerminalSession;
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
@@ -53,6 +54,9 @@ fn main() -> Result<()> {
     anyhow::bail!("usage: {program_name} <song-file-path>");
   }
 
+  // Load early to be able to report loading errors before prompting for MIDI output.
+  let state = AppState::load_from_file(&song_file_path)?;
+
   let mut midi = select_midi_sink()?;
   install_panic_hook();
   enable_raw_mode()?;
@@ -79,6 +83,7 @@ fn main() -> Result<()> {
     run_app(
       &mut terminal,
       &song_file_path,
+      state,
       midi.as_mut(),
       &mut session,
       keyboard_enhancement_supported,

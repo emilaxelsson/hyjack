@@ -2918,11 +2918,11 @@ fn save_before_quit(
 pub fn run_app(
   terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
   song_file_path: &Path,
+  mut state: AppState,
   midi: &mut dyn MidiSink,
   session: &mut TerminalSession,
   keyboard_enhancement_supported: bool,
 ) -> Result<()> {
-  let mut state = AppState::load_from_file(song_file_path)?;
   let mut mode = UIMode::EditPattern;
   let mut dialog: Option<InputDialog<AppState>> = None;
   let mut banner: Option<Banner> = None;
