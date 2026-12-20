@@ -78,6 +78,14 @@ impl Banner {
     }
   }
 
+  fn save_failure(path: &Path, error: &anyhow::Error) -> Banner {
+    Banner::with_timeout(
+      format!("Failure saving {}: {}", path.display(), error),
+      ERROR_BANNER_STYLE,
+      SAVE_BANNER_TIMEOUT,
+    )
+  }
+
   fn is_expired(&self) -> bool {
     Instant::now() >= self.expires_at
   }
@@ -1040,6 +1048,57 @@ mod tests {
     player.start(state, &mut SilentMidiSink, now).unwrap();
     player.stop();
     player
+  }
+
+  #[test]
+  fn quit_without_changes_does_not_prompt() {
+    let mut state = minimal_song();
+    let result = save_before_quit(&mut state, Path::new("unused.json"), || {
+      panic!("clean songs must not prompt")
+    })
+    .unwrap();
+    assert!(result.is_none());
+  }
+
+  #[test]
+  fn quit_can_save_or_discard_unsaved_changes() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("song.json");
+    let mut state = minimal_song();
+    state.rename_song("Changed".to_owned()).unwrap();
+
+    assert!(
+      save_before_quit(&mut state, &path, || Ok(false))
+        .unwrap()
+        .is_none()
+    );
+    assert!(state.has_unsaved_changes());
+    assert!(!path.exists());
+
+    assert!(
+      save_before_quit(&mut state, &path, || Ok(true))
+        .unwrap()
+        .is_none()
+    );
+    assert!(!state.has_unsaved_changes());
+    assert_eq!(
+      AppState::load_from_file(&path).unwrap().song_title(),
+      "Changed"
+    );
+  }
+
+  #[test]
+  fn failed_save_before_quit_preserves_changes_and_reports_error() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut state = minimal_song();
+    state.rename_song("Changed".to_owned()).unwrap();
+
+    let banner = save_before_quit(&mut state, directory.path(), || Ok(true))
+      .unwrap()
+      .unwrap();
+    assert!(banner.text.contains("Failure saving"));
+    assert!(state.has_unsaved_changes());
+    assert_eq!(state.song_title(), "Changed");
   }
 
   #[test]
@@ -2604,15 +2663,7 @@ fn handle_event(
         INFO_BANNER_STYLE,
         SAVE_BANNER_TIMEOUT,
       ),
-      Err(err) => Banner::with_timeout(
-        format!(
-          "Failure saving {}: {}",
-          context.song_file_path.display(),
-          err
-        ),
-        ERROR_BANNER_STYLE,
-        SAVE_BANNER_TIMEOUT,
-      ),
+      Err(err) => Banner::save_failure(context.song_file_path, &err),
     };
     return Ok(HandleEventResult {
       handled: true,
@@ -2795,15 +2846,26 @@ fn confirm_and_delete_pattern(
   Ok((ViewportSync::PatternAndSequence, None))
 }
 
+fn save_before_quit(
+  state: &mut AppState,
+  song_file_path: &Path,
+  confirm: impl FnOnce() -> Result<bool>,
+) -> Result<Option<Banner>> {
+  if !state.has_unsaved_changes() || !confirm()? {
+    return Ok(None);
+  }
+
+  match state.save_to_file(song_file_path) {
+    Ok(()) => Ok(None),
+    Err(error) => Ok(Some(Banner::save_failure(song_file_path, &error))),
+  }
+}
+
 pub fn run_app(
   terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
   song_file_path: &Path,
   midi: &mut dyn MidiSink,
-  mut confirm_delete: impl FnMut(
-    &mut Terminal<CrosstermBackend<io::Stdout>>,
-    &str,
-    usize,
-  ) -> Result<bool>,
+  mut confirm: impl FnMut(&mut Terminal<CrosstermBackend<io::Stdout>>, &str) -> Result<bool>,
 ) -> Result<()> {
   let mut state = AppState::load_from_file(song_file_path)?;
   let mut mode = UIMode::EditPattern;
@@ -2868,8 +2930,15 @@ pub fn run_app(
       };
 
       if result.quit {
-        if matches!(mode, UIMode::Player { .. }) {
+        if let UIMode::Player { previous_mode } = &mode {
           player.stop();
+          mode = (**previous_mode).clone();
+        }
+        if let Some(error_banner) = save_before_quit(&mut state, song_file_path, || {
+          confirm(terminal, "Unsaved changes. Save before quitting?")
+        })? {
+          banner = Some(error_banner);
+          continue;
         }
         break;
       }
@@ -2880,10 +2949,16 @@ pub fn run_app(
         ViewportSync::None
       };
       if result.delete_pattern {
-        let (sync, error_banner) =
-          confirm_and_delete_pattern(&mut state, &mut player, |title, references| {
-            confirm_delete(terminal, title, references)
-          })?;
+        let (sync, error_banner) = confirm_and_delete_pattern(
+          &mut state,
+          &mut player,
+          |title, references| {
+            let question = format!(
+              "Delete pattern {title:?} and all {references} sequence reference(s)? This cannot be undone.\nDelete?"
+            );
+            confirm(terminal, &question)
+          },
+        )?;
         viewport_sync = sync;
         if error_banner.is_some() {
           banner = error_banner;

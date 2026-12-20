@@ -80,11 +80,8 @@ fn main() -> Result<()> {
       &mut terminal,
       &song_file_path,
       midi.as_mut(),
-      |terminal, title, references| {
-        let question = format!(
-          "Delete pattern {title:?} and all {references} sequence reference(s)? This cannot be undone.\nDelete?"
-        );
-        session.get_user_confirmation(terminal, keyboard_enhancement_supported, &question)
+      |terminal, question| {
+        session.get_user_confirmation(terminal, keyboard_enhancement_supported, question)
       },
     )
   })) {

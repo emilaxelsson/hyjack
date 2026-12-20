@@ -67,6 +67,8 @@ pub struct AppState {
   velocity_digit_entry: Option<DigitEntry>,
   #[serde(skip, default)]
   effect_digit_entry: Option<DigitEntry>,
+  #[serde(skip, default)]
+  unsaved_changes: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -115,6 +117,7 @@ impl AppState {
       instrument_digit_entry: None,
       velocity_digit_entry: None,
       effect_digit_entry: None,
+      unsaved_changes: false,
     }
   }
 
@@ -151,7 +154,12 @@ impl AppState {
     self.normalize_for_save()?;
     let json = serde_json::to_string_pretty(self)?;
     std::fs::write(path, json)?;
+    self.unsaved_changes = false;
     Ok(())
+  }
+
+  pub fn has_unsaved_changes(&self) -> bool {
+    self.unsaved_changes
   }
 
   /// Prune empty storage and apply semantic save normalization before writing.
@@ -252,7 +260,7 @@ impl AppState {
     self.sequence.to_last_title();
   }
 
-// Test fixtures can bypass the edit boundary to set up document state.
+  // Test fixtures can bypass the edit boundary to set up document state.
 
   #[cfg(test)]
   pub(crate) fn test_patterns_mut(&mut self) -> &mut NonEmpty<Pattern> {
@@ -297,11 +305,13 @@ impl AppState {
   pub fn apply_transaction(&mut self, transaction: &Transaction) -> Result<()> {
     // A single event validates before mutating; only compound edits need a staged clone.
     if transaction.events().nth(1).is_none() {
-      return transaction.apply_to(self);
+      transaction.apply_to(self)?;
+    } else {
+      let mut staged = self.clone();
+      transaction.apply_to(&mut staged)?;
+      *self = staged;
     }
-    let mut staged = self.clone();
-    transaction.apply_to(&mut staged)?;
-    *self = staged;
+    self.unsaved_changes = true;
     Ok(())
   }
 
@@ -686,6 +696,7 @@ pub fn test_state() -> AppState {
     instrument_digit_entry: None,
     velocity_digit_entry: None,
     effect_digit_entry: None,
+    unsaved_changes: false,
   }
 }
 
@@ -739,6 +750,37 @@ mod tests {
     let loaded = AppState::load_from_file(&path).unwrap();
     std::fs::remove_file(path).unwrap();
     loaded
+  }
+
+  #[test]
+  fn unsaved_changes_follow_transactions_and_successful_saves() {
+    let mut state = test_state();
+    assert!(!state.has_unsaved_changes());
+    state.focus.row_index = 1;
+    state.rename_song("Test song".to_owned()).unwrap();
+    assert!(!state.has_unsaved_changes());
+    assert!(state.rename_song("invalid@title".to_owned()).is_err());
+    assert!(!state.has_unsaved_changes());
+
+    state.rename_song("Edited".to_owned()).unwrap();
+    assert!(state.has_unsaved_changes());
+    let serialized = serde_json::to_string(&state).unwrap();
+    let deserialized: AppState = serde_json::from_str(&serialized).unwrap();
+    assert!(!deserialized.has_unsaved_changes());
+
+    let directory = tempfile::tempdir().unwrap();
+    assert!(state.save_to_file(directory.path()).is_err());
+    assert!(state.has_unsaved_changes());
+    let path = directory.path().join("song.json");
+    state.save_to_file(&path).unwrap();
+    assert!(!state.has_unsaved_changes());
+    assert!(
+      !AppState::load_from_file(&path)
+        .unwrap()
+        .has_unsaved_changes()
+    );
+    state.rename_song("Edited again".to_owned()).unwrap();
+    assert!(state.has_unsaved_changes());
   }
 
   fn layered_test_state() -> AppState {
@@ -1002,6 +1044,7 @@ mod tests {
     let directory = tempfile::tempdir().unwrap();
 
     assert!(state.save_to_file(directory.path()).is_err());
+    assert!(state.has_unsaved_changes());
     assert_eq!(state.patterns[0].tracks.len(), 1);
     assert_eq!(state.patterns[0].tracks[0].notes.len(), 1);
     assert_eq!(
