@@ -58,7 +58,7 @@ impl Adjustable for Velocity {
   }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Note {
   pub octave: Octave,
   pub semitone: Semitone,
@@ -68,7 +68,7 @@ pub struct Note {
   pub effect: Option<Effect>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Slot {
   Note(Note),
@@ -168,7 +168,7 @@ impl Adjustable for Note {
   }
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Track {
   #[serde(serialize_with = "serialize_notes")]
   pub notes: Vec<Option<Slot>>,
@@ -186,7 +186,7 @@ where
   notes.serialize(serializer)
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pattern {
   pub title: String,
   pub tracks: Vec<Track>,
@@ -264,11 +264,7 @@ impl Pattern {
     track.notes.get(row_index).cloned().flatten()
   }
 
-  pub fn set_note(&mut self, row_index: usize, track_index: usize, note: Note) {
-    self.set_slot(row_index, track_index, Slot::Note(note));
-  }
-
-  pub fn set_slot(&mut self, row_index: usize, track_index: usize, slot: Slot) {
+  pub(super) fn set_slot(&mut self, row_index: usize, track_index: usize, slot: Slot) {
     if row_index >= self.num_rows.get() || track_index >= self.tracks.len() {
       return;
     }
@@ -279,7 +275,7 @@ impl Pattern {
     track.notes[row_index] = Some(slot);
   }
 
-  pub fn remove_note(&mut self, row_index: usize, track_index: usize) {
+  pub(super) fn clear_slot(&mut self, row_index: usize, track_index: usize) {
     if row_index >= self.num_rows.get() || track_index >= self.tracks.len() {
       return;
     }
@@ -595,7 +591,7 @@ mod focus_tests {
       let expected_instrument = note.instrument;
       let expected_velocity = note.velocity;
 
-      pattern.set_note(row_index, track_index, note);
+      pattern.set_slot(row_index, track_index, Slot::Note(note));
 
       match pattern.get_note(row_index, track_index) {
         Some(saved_note) => {

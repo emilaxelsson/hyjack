@@ -198,12 +198,12 @@ pub fn draw_pattern_panel(
     .areas(area);
 
   let current_pattern_title = state
-    .sequence
+    .sequence()
     .titles
-    .get(state.sequence.focus_index)
+    .get(state.sequence().focus_index)
     .expect("Sequence focus index is out of bounds");
   let current_pattern = state
-    .patterns
+    .patterns()
     .iter()
     .find(|p| p.title == *current_pattern_title)
     .unwrap_or_else(|| panic!("Pattern not found: {}", current_pattern_title));
@@ -220,7 +220,7 @@ pub fn draw_pattern_panel(
 
   frame.render_widget(panel_block, pattern_area);
 
-  let num_tracks = state.track_titles.len();
+  let num_tracks = state.track_titles().len();
   let content_width = track_start_offset(num_tracks).saturating_sub(1) as u16;
   let content_height = current_pattern.num_rows.get() as u16;
   let content_size = Size::new(content_width, content_height);
@@ -252,7 +252,7 @@ pub fn draw_pattern_panel(
     matches!(mode, UIMode::EditPatternElement).then_some(state.focus.track_index);
   draw_tracks(
     current_pattern,
-    &state.track_titles,
+    state.track_titles(),
     content_height,
     &mut scroll_view,
     focused_row_area,
@@ -267,7 +267,7 @@ pub fn draw_pattern_panel(
     frame,
     track_names_area,
     scroll_offset.x,
-    &state.track_titles,
+    state.track_titles(),
     content_width,
   );
 
@@ -279,7 +279,7 @@ pub fn draw_pattern_panel(
   let current_note = current_pattern.get_note(state.focus.row_index, state.focus.track_index);
   let current_instrument = current_note
     .clone()
-    .and_then(|note| state.instruments.get_name(note.instrument))
+    .and_then(|note| state.instruments().get_name(note.instrument))
     .map(|name| name.0)
     .unwrap_or("-".to_string());
   let note_info = NoteInfo {
@@ -287,7 +287,7 @@ pub fn draw_pattern_panel(
     instrument_name: current_instrument,
   };
   let editor_instrument_name = state
-    .instruments
+    .instruments()
     .get_name(state.editor_settings.instrument)
     .map(|name| name.0)
     .unwrap_or("-".to_string());

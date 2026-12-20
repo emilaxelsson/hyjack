@@ -11,6 +11,7 @@ use ratatui::style::Style;
 use tui_scrollview::ScrollViewState;
 
 use crate::player::{MidiSink, Player};
+use crate::state::edit::SequenceEdit;
 use crate::state::editor_settings::EditorSettingFocus;
 use crate::state::instruments::InstrumentIndex;
 use crate::state::pattern::{Effect, Semitone, TrackColumn};
@@ -134,54 +135,54 @@ fn handle_edit_sequence_event(
     KeyCode::Up => {
       handled = true;
       if key.modifiers == KeyModifiers::CONTROL {
-        state.sequence.move_title_up();
+        state
+          .edit_focused_sequence(SequenceEdit::MoveUp)
+          .expect("sequence focus must be valid");
       } else {
-        state.sequence.to_previous_title();
+        state.to_previous_sequence_title();
       }
       viewport_sync = ViewportSync::Sequence;
     }
     KeyCode::Down => {
       handled = true;
       if key.modifiers == KeyModifiers::CONTROL {
-        if let Some(reason) = state.sequence.move_title_down() {
+        if let Err(reason) = state.edit_focused_sequence(SequenceEdit::MoveDown) {
           banner = Some(Banner::with_timeout(
-            reason,
+            reason.to_string(),
             ERROR_BANNER_STYLE,
             SAVE_BANNER_TIMEOUT,
           ));
         }
       } else {
-        state.sequence.to_next_title();
+        state.to_next_sequence_title();
       }
       viewport_sync = ViewportSync::Sequence;
     }
     KeyCode::PageUp => {
       handled = true;
-      state
-        .sequence
-        .to_previous_page(usize::from(viewports.sequence_height));
+      state.to_previous_sequence_page(usize::from(viewports.sequence_height));
       viewport_sync = ViewportSync::Sequence;
     }
     KeyCode::PageDown => {
       handled = true;
-      state
-        .sequence
-        .to_next_page(usize::from(viewports.sequence_height));
+      state.to_next_sequence_page(usize::from(viewports.sequence_height));
       viewport_sync = ViewportSync::Sequence;
     }
     KeyCode::Home => {
       handled = true;
-      state.sequence.to_first_title();
+      state.to_first_sequence_title();
       viewport_sync = ViewportSync::Sequence;
     }
     KeyCode::End => {
       handled = true;
-      state.sequence.to_last_title();
+      state.to_last_sequence_title();
       viewport_sync = ViewportSync::Sequence;
     }
     KeyCode::Char('d') if key.modifiers == KeyModifiers::NONE => {
       handled = true;
-      state.sequence.duplicate_focused_title();
+      state
+        .edit_focused_sequence(SequenceEdit::Duplicate)
+        .expect("sequence focus must be valid");
       viewport_sync = ViewportSync::Sequence;
     }
     KeyCode::Char('d') if key.modifiers == KeyModifiers::CONTROL => {
@@ -200,12 +201,12 @@ fn handle_edit_sequence_event(
     }
     KeyCode::Delete => {
       handled = true;
-      let remove_error = state.sequence.soft_remove_focused_title();
+      let remove_error = state.edit_focused_sequence(SequenceEdit::Remove).err();
       viewport_sync = ViewportSync::Sequence;
 
       if let Some(reason) = remove_error {
         banner = Some(Banner::with_timeout(
-          reason,
+          reason.to_string(),
           ERROR_BANNER_STYLE,
           SAVE_BANNER_TIMEOUT,
         ));
@@ -244,7 +245,7 @@ fn handle_edit_pattern_event(
   let mut dialog: Option<InputDialog<AppState>> = None;
   let mut viewport_sync = ViewportSync::None;
   let mut handled = false;
-  let previous_sequence_index = state.sequence.focus_index;
+  let previous_sequence_index = state.sequence().focus_index;
 
   match key.code {
     KeyCode::Up => {
@@ -326,7 +327,7 @@ fn handle_edit_pattern_event(
       handled = true;
     }
     KeyCode::F(3) => {
-      state.sequence.clear_loop_region();
+      state.edit_focused_sequence(SequenceEdit::ClearLoop)?;
       new_mode = Some(UIMode::EditSequence);
       handled = true;
     }
@@ -372,11 +373,11 @@ fn handle_edit_pattern_event(
       handled = true;
     }
     KeyCode::Char('l') if key.modifiers == KeyModifiers::CONTROL => {
-      state.sequence.extend_loop_region();
+      state.edit_focused_sequence(SequenceEdit::ExtendLoop)?;
       handled = true;
     }
     KeyCode::Char('l') if key.modifiers == (KeyModifiers::CONTROL | KeyModifiers::SHIFT) => {
-      state.sequence.clear_loop_region();
+      state.edit_focused_sequence(SequenceEdit::ClearLoop)?;
       handled = true;
     }
     KeyCode::Char(ch)
@@ -428,7 +429,7 @@ fn handle_edit_pattern_event(
       if let Some(semitone) = note_key_to_semitone(ch) {
         let mut note = state.editor_settings.make_note(semitone);
         note.velocity = state
-          .instruments
+          .instruments()
           .snap_velocity(note.instrument, note.velocity);
         player.emit_note_on(&note, midi)?;
         state.set_focused_note(note);
@@ -440,7 +441,7 @@ fn handle_edit_pattern_event(
   }
 
   // Pattern navigation can cross a sequence boundary.
-  if state.sequence.focus_index != previous_sequence_index {
+  if state.sequence().focus_index != previous_sequence_index {
     viewport_sync = ViewportSync::PatternAndSequence;
   }
 
@@ -461,6 +462,7 @@ mod tests {
 
   use super::*;
   use crate::player::{MIDI_NOTE_ON, MIDI_PROGRAM_CHANGE, SilentMidiSink};
+  use crate::state::instruments::{InstrumentMetadata, InstrumentName, Instruments};
   use crate::state::minimal_song;
   use crate::state::pattern::{Effect, Note, Octave, Slot, Track, TrackColumn, Velocity};
 
@@ -555,11 +557,11 @@ mod tests {
   /// reveal whether MIDI scheduling follows the player position after a jump.
   fn navigation_song() -> AppState {
     let mut state = minimal_song();
-    let mut note = crate::state::test_state().patterns[0]
+    let mut note = crate::state::test_state().patterns()[0]
       .get_note(0, 0)
       .unwrap();
-    state.patterns[0].num_rows = std::num::NonZero::new(2).unwrap();
-    let template = state.patterns[0].clone();
+    state.test_patterns_mut()[0].num_rows = std::num::NonZero::new(2).unwrap();
+    let template = state.patterns()[0].clone();
     for sequence_index in 0..5 {
       let mut pattern = template.clone();
       pattern.title = format!("Pattern {sequence_index}");
@@ -570,14 +572,27 @@ mod tests {
         notes: vec![Some(Slot::Note(first_note)), Some(Slot::Note(note.clone()))],
       });
       if sequence_index == 0 {
-        state.patterns[0] = pattern;
-        state.sequence.titles[0] = "Pattern 0".to_owned();
+        state.test_patterns_mut()[0] = pattern;
+        state.test_sequence_mut().titles[0] = "Pattern 0".to_owned();
       } else {
-        state.sequence.titles.push(pattern.title.clone());
-        state.patterns.push(pattern);
+        state.test_sequence_mut().titles.push(pattern.title.clone());
+        state.test_patterns_mut().push(pattern);
       }
     }
-    state.sequence.end_of_song = 4;
+    state.test_sequence_mut().end_of_song = 4;
+    state
+  }
+
+  fn layered_navigation_song() -> AppState {
+    let mut state = navigation_song();
+    *state.test_instruments_mut() = Instruments::DirectMapped(vec![InstrumentMetadata {
+      name: InstrumentName("Layered".to_owned()),
+      velocity_boundaries: vec![0.2, 0.4, 0.8],
+    }]);
+    let mut note = state.patterns()[0].get_note(0, 0).unwrap();
+    // Saving snaps 70 to the nearest layer midpoint, 60.
+    note.velocity = Velocity(70);
+    state.test_patterns_mut()[0].tracks[0].notes[0] = Some(Slot::Note(note));
     state
   }
 
@@ -586,7 +601,7 @@ mod tests {
   fn assert_playback_follows_jump(key: KeyCode) {
     // Start on the middle pattern's second row so the old schedule would play its successor.
     let mut state = navigation_song();
-    state.sequence.focus_index = 2;
+    state.test_sequence_mut().focus_index = 2;
     state.focus.row_index = 1;
     let mut player = Player::default();
     let mut midi = RecordingMidiSink(Vec::new());
@@ -610,7 +625,10 @@ mod tests {
     // Advance one row, including a possible pattern boundary, and compare the MIDI
     // note with the row reached from the jump destination.
     let (sequence_index, row_index) = if jumped_row == 1 {
-      ((jumped_sequence + 1) % (state.sequence.end_of_song + 1), 0)
+      (
+        (jumped_sequence + 1) % (state.sequence().end_of_song + 1),
+        0,
+      )
     } else {
       (jumped_sequence, jumped_row + 1)
     };
@@ -725,7 +743,7 @@ mod tests {
   #[test]
   fn successive_jumps_play_each_note_once_across_song_loop() {
     let mut state = navigation_song();
-    state.sequence.focus_index = 3;
+    state.test_sequence_mut().focus_index = 3;
     let mut player = Player::default();
     let mut midi = RecordingMidiSink(Vec::new());
     let start = Instant::now();
@@ -780,7 +798,7 @@ mod tests {
   fn player_jump_propagates_midi_errors() {
     for key in [KeyCode::Home, KeyCode::PageUp, KeyCode::PageDown] {
       let mut state = navigation_song();
-      state.sequence.focus_index = 2;
+      state.test_sequence_mut().focus_index = 2;
       let mut player = Player::default();
       let now = Instant::now();
       player.start(&state, &mut SilentMidiSink, now).unwrap();
@@ -867,7 +885,7 @@ mod tests {
   /// editor focus to the player, without waiting for the next playback tick.
   fn assert_player_navigation_syncs_viewport(key: KeyCode) {
     let mut state = navigation_song();
-    state.sequence.focus_index = 2;
+    state.test_sequence_mut().focus_index = 2;
     state.focus.row_index = 1;
     let mut player = Player::default();
     let mut midi = SilentMidiSink;
@@ -897,7 +915,7 @@ mod tests {
         pattern_size: Size::new(1, 1),
       },
     );
-    assert_eq!(state.sequence.focus_index, player.state().sequence_index);
+    assert_eq!(state.sequence().focus_index, player.state().sequence_index);
     assert_eq!(state.focus.row_index, player.state().row_index);
   }
 
@@ -919,11 +937,14 @@ mod tests {
   #[test]
   /// Saving in player mode should persist the song without stopping or rescheduling playback.
   fn ctrl_s_saves_while_playing() {
-    let mut state = navigation_song();
-    state.song_title = "Saved during playback".to_owned();
+    let mut state = layered_navigation_song();
+    state
+      .rename_song("Saved during playback".to_owned())
+      .unwrap();
     let mut player = Player::default();
-    let mut midi = SilentMidiSink;
+    let mut midi = RecordingMidiSink(Vec::new());
     player.start(&state, &mut midi, Instant::now()).unwrap();
+    midi.0.clear();
     let deadline = player.next_deadline();
     let timestamp = std::time::SystemTime::now()
       .duration_since(std::time::UNIX_EPOCH)
@@ -950,17 +971,27 @@ mod tests {
     assert!(!result.quit);
     assert!(result.new_mode.is_none());
     assert!(result.banner.unwrap().text.starts_with("Saved "));
-    assert_eq!(loaded.song_title, "Saved during playback");
+    assert_eq!(loaded.song_title(), "Saved during playback");
+    assert_eq!(
+      state.patterns()[0].get_note(0, 0).unwrap().velocity,
+      Velocity(60)
+    );
+    assert_eq!(
+      loaded.patterns()[0].get_note(0, 0).unwrap().velocity,
+      Velocity(60)
+    );
+    assert!(midi.0.is_empty());
     assert_eq!(player.next_deadline(), deadline);
   }
 
   #[test]
   /// A failed save must be reported without leaving player mode or interrupting playback.
   fn ctrl_s_reports_save_errors_while_playing() {
-    let mut state = navigation_song();
+    let mut state = layered_navigation_song();
     let mut player = Player::default();
-    let mut midi = SilentMidiSink;
+    let mut midi = RecordingMidiSink(Vec::new());
     player.start(&state, &mut midi, Instant::now()).unwrap();
+    midi.0.clear();
     let deadline = player.next_deadline();
 
     // A directory cannot be written as a song file, so this exercises the error banner.
@@ -977,6 +1008,11 @@ mod tests {
     assert!(!result.quit);
     assert!(result.new_mode.is_none());
     assert!(result.banner.unwrap().text.starts_with("Failure saving "));
+    assert_eq!(
+      state.patterns()[0].get_note(0, 0).unwrap().velocity,
+      Velocity(60)
+    );
+    assert!(midi.0.is_empty());
     assert_eq!(player.next_deadline(), deadline);
   }
 
@@ -1019,15 +1055,15 @@ mod tests {
 
     assert!(result.handled);
     assert!(result.delete_pattern);
-    assert_eq!(state.sequence.titles.len(), 2);
-    assert_eq!(state.patterns.len(), 2);
+    assert_eq!(state.sequence().titles.len(), 2);
+    assert_eq!(state.patterns().len(), 2);
   }
 
   fn song_with_repeated_pattern_and_player() -> (AppState, Player) {
     let mut state = minimal_song();
-    state.pattern_defaults.num_rows = std::num::NonZero::new(5).unwrap();
+    state.test_pattern_defaults_mut().num_rows = std::num::NonZero::new(5).unwrap();
     state.insert_new_pattern();
-    state.sequence.duplicate_focused_title();
+    state.test_sequence_mut().duplicate_focused_title();
     state.focus.row_index = 4;
     let player = stopped_player_at_focus(&state, Instant::now());
     (state, player)
@@ -1044,14 +1080,14 @@ mod tests {
     })
     .unwrap();
     assert_eq!(sync, ViewportSync::None);
-    assert_eq!(state.sequence.titles.len(), 3);
+    assert_eq!(state.sequence().titles.len(), 3);
     assert!(
       confirm_and_delete_pattern(&mut state, &mut player, |_, _| anyhow::bail!(
         "input failed"
       ))
       .is_err()
     );
-    assert_eq!(state.sequence.titles.len(), 3);
+    assert_eq!(state.sequence().titles.len(), 3);
     assert_eq!(
       (player.state().sequence_index, player.state().row_index),
       (2, 4)
@@ -1063,7 +1099,7 @@ mod tests {
     let (mut state, mut player) = song_with_repeated_pattern_and_player();
     let (sync, _) = confirm_and_delete_pattern(&mut state, &mut player, |_, _| Ok(true)).unwrap();
     assert_eq!(sync, ViewportSync::PatternAndSequence);
-    assert_eq!(state.sequence.titles.len(), 1);
+    assert_eq!(state.sequence().titles.len(), 1);
     assert_eq!(
       (player.state().sequence_index, player.state().row_index),
       (0, 0)
@@ -1079,16 +1115,16 @@ mod tests {
     })
     .unwrap();
     assert!(banner.unwrap().text.contains("song empty"));
-    assert_eq!(state.patterns.len(), 1);
+    assert_eq!(state.patterns().len(), 1);
   }
 
   #[test]
   fn deleting_sequence_entries_clamps_stopped_player_and_keeps_ui_renderable() {
     let mut state = minimal_song();
     for _ in 0..4 {
-      state.sequence.duplicate_focused_title();
+      state.test_sequence_mut().duplicate_focused_title();
     }
-    state.sequence.focus_index = 3;
+    state.test_sequence_mut().focus_index = 3;
     let now = Instant::now();
     let mut player = stopped_player_at_focus(&state, now);
 
@@ -1130,7 +1166,7 @@ mod tests {
   #[test]
   fn moving_song_end_clamps_stopped_player_sequence_and_row() {
     let mut state = minimal_song();
-    state.pattern_defaults.num_rows = std::num::NonZero::new(5).unwrap();
+    state.test_pattern_defaults_mut().num_rows = std::num::NonZero::new(5).unwrap();
     state.insert_new_pattern();
     state.focus.row_index = 4;
     let now = Instant::now();
@@ -1148,7 +1184,7 @@ mod tests {
     );
     assert!(result.handled);
     assert!(result.banner.is_none());
-    assert_eq!(state.sequence.end_of_song, 0);
+    assert_eq!(state.sequence().end_of_song, 0);
     assert_eq!(player.state().sequence_index, 0);
     assert_eq!(player.state().row_index, 0);
     player.start(&state, &mut SilentMidiSink, now).unwrap();
@@ -1159,11 +1195,11 @@ mod tests {
   #[test]
   fn playback_deadlines_are_processed_during_continuous_input() {
     let mut state = minimal_song();
-    let mut note = crate::state::test_state().patterns[0]
+    let mut note = crate::state::test_state().patterns()[0]
       .get_note(0, 0)
       .unwrap();
     note.effect = Some(Effect::Delay(TwoDigits::new(90).unwrap()));
-    state.patterns[0].tracks.push(Track {
+    state.test_patterns_mut()[0].tracks.push(Track {
       notes: vec![Some(Slot::Note(note))],
     });
     let start = Instant::now();
@@ -1253,7 +1289,7 @@ mod tests {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/test.json");
     let state = AppState::load_from_file(&path).unwrap();
 
-    assert_eq!(state.sequence.end_of_song, 7);
+    assert_eq!(state.sequence().end_of_song, 7);
     assert_eq!(state.get_current_pattern().title, "Intro B");
   }
 
@@ -1276,7 +1312,7 @@ mod tests {
   #[test]
   fn editor_setting_home_end_set_each_setting_to_its_bound() {
     let mut state = test_state();
-    let max_instrument = state.instruments.max_index().unwrap();
+    let max_instrument = state.instruments().max_index().unwrap();
 
     for setting in [
       EditorSettingFocus::Octave,
@@ -1334,7 +1370,7 @@ mod tests {
   #[test]
   fn insert_creates_pattern_from_pattern_panel() {
     let mut state = test_state();
-    let initial_pattern_count = state.patterns.len();
+    let initial_pattern_count = state.patterns().len();
     let mut pattern_scroll_state = ScrollViewState::default();
     let result = handle_edit_pattern_event(
       &mut state,
@@ -1347,7 +1383,7 @@ mod tests {
 
     assert!(result.handled);
     assert_eq!(result.viewport_sync, ViewportSync::PatternAndSequence);
-    assert_eq!(state.patterns.len(), initial_pattern_count + 1);
+    assert_eq!(state.patterns().len(), initial_pattern_count + 1);
     assert_eq!(state.get_current_pattern().title, "New pattern");
   }
 
@@ -1489,13 +1525,13 @@ mod tests {
     };
 
     let mut state = minimal_song();
-    state.patterns[0].num_rows = std::num::NonZero::new(2).unwrap();
+    state.test_patterns_mut()[0].num_rows = std::num::NonZero::new(2).unwrap();
     for _ in 0..4 {
-      state.sequence.duplicate_focused_title();
+      state.test_sequence_mut().duplicate_focused_title();
     }
     // The end marker follows title 1, so pool titles appear one row after their index.
-    state.sequence.end_of_song = 1;
-    state.sequence.focus_index = start_index;
+    state.test_sequence_mut().end_of_song = 1;
+    state.test_sequence_mut().focus_index = start_index;
     state.focus.row_index = start_row;
     let mut sequence_scroll_state = ScrollViewState::default();
     sequence_scroll_state.set_offset((0, start_offset).into());
@@ -1508,7 +1544,7 @@ mod tests {
       key,
     )
     .unwrap();
-    assert_eq!(state.sequence.focus_index, expected_index, "{key:?}");
+    assert_eq!(state.sequence().focus_index, expected_index, "{key:?}");
     sync_viewport(
       result.viewport_sync,
       &mut state,
@@ -1602,7 +1638,7 @@ mod tests {
   fn horizontal_navigation_enters_virtual_tracks() {
     let mut state = test_state();
     let stored_tracks = state.get_current_pattern().tracks.len();
-    state.track_titles.push("Virtual".to_owned());
+    state.test_track_titles_mut().push("Virtual".to_owned());
     state.focus.track_index = stored_tracks - 1;
     state.focus.track_column = TrackColumn::Note;
     let mut pattern_scroll_state = ScrollViewState::default();
@@ -1830,12 +1866,14 @@ mod tests {
     ] {
       for (stored_track, virtual_track) in [(false, false), (true, false), (true, true)] {
         let mut state = minimal_song();
-        state.patterns[0].num_rows = std::num::NonZeroUsize::new(4).unwrap();
+        state.test_patterns_mut()[0].num_rows = std::num::NonZeroUsize::new(4).unwrap();
         if stored_track {
-          state.patterns[0].tracks.push(Track { notes: vec![None] });
+          state.test_patterns_mut()[0]
+            .tracks
+            .push(Track { notes: vec![None] });
         }
         if virtual_track {
-          state.track_titles.push("Virtual".to_owned());
+          state.test_track_titles_mut().push("Virtual".to_owned());
           state.focus.track_index = 1;
         }
         state.focus.track_column = TrackColumn::Effect;
@@ -2065,7 +2103,7 @@ mod tests {
     use crate::state::instruments::{InstrumentMetadata, InstrumentName, Instruments};
 
     let mut state = minimal_song();
-    state.instruments = Instruments::DirectMapped(vec![InstrumentMetadata {
+    *state.test_instruments_mut() = Instruments::DirectMapped(vec![InstrumentMetadata {
       name: InstrumentName("Layered".to_owned()),
       velocity_boundaries: vec![0.2, 0.4, 0.8],
     }]);
@@ -2376,7 +2414,10 @@ fn handle_edit_settings_event(
   let mut new_mode: Option<UIMode> = None;
   let mut handled = false;
 
-  let max_instrument = state.instruments.max_index().unwrap_or(InstrumentIndex(0));
+  let max_instrument = state
+    .instruments()
+    .max_index()
+    .unwrap_or(InstrumentIndex(0));
 
   match key.code {
     KeyCode::Up => {
@@ -2629,11 +2670,11 @@ fn sync_player_position(
   pattern_scroll_state: &mut ScrollViewState,
   viewports: Viewports,
 ) {
-  state.sequence.focus_index = player.state().sequence_index;
+  *state.sequence_focus_mut() = player.state().sequence_index;
   state.focus.row_index = player.state().row_index;
   state.refocus_pattern();
   scroll_focused_sequence_into_view(
-    &state.sequence,
+    state.sequence(),
     sequence_scroll_state,
     viewports.sequence_height,
   );
@@ -2655,7 +2696,7 @@ fn sync_viewport(
     }
     ViewportSync::Sequence => {
       scroll_focused_sequence_into_view(
-        &state.sequence,
+        state.sequence(),
         sequence_scroll_state,
         viewports.sequence_height,
       );
@@ -2663,7 +2704,7 @@ fn sync_viewport(
     ViewportSync::PatternAndSequence => {
       scroll_cursor_into_view(state, pattern_scroll_state, viewports.pattern_size);
       scroll_focused_sequence_into_view(
-        &state.sequence,
+        state.sequence(),
         sequence_scroll_state,
         viewports.sequence_height,
       );
@@ -2740,7 +2781,7 @@ fn confirm_and_delete_pattern(
 
   let title = &state.get_current_pattern().title;
   let references = state
-    .sequence
+    .sequence()
     .titles
     .iter()
     .filter(|existing| *existing == title)

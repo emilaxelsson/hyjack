@@ -1,5 +1,5 @@
-use std::io::{BufRead, Write};
 use std::io;
+use std::io::{BufRead, Write};
 
 use anyhow::Result;
 use crossterm::cursor::Show;
@@ -8,11 +8,12 @@ use crossterm::event::{
 };
 use crossterm::execute;
 use crossterm::terminal::{
-  EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode}
-;
+  EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
+};
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 
+#[derive(Default)]
 pub struct TerminalSession {
   restored: bool,
   keyboard_enhancement_enabled: bool,

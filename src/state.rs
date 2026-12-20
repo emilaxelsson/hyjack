@@ -1,3 +1,4 @@
+pub mod edit;
 pub mod editor_settings;
 pub mod instruments;
 pub mod name;
@@ -12,29 +13,51 @@ use anyhow::Result;
 use nonempty::NonEmpty;
 use serde::{Deserialize, Serialize};
 
+use crate::state::edit::{Command, SequenceEdit, SlotEdit, SlotTarget, Transaction};
 use crate::state::editor_settings::EditorSettings;
 use crate::state::instruments::{InstrumentIndex, Instruments};
-use crate::state::name::normalize_and_validate_name;
 use crate::state::pattern::{
-  Effect, Focus, Note, Octave, Pattern, PatternBounds, PatternDefaults, Semitone, Slot, Track,
-  TrackColumn, Velocity,
+  Effect, Focus, Note, Pattern, PatternBounds, PatternDefaults, TrackColumn, Velocity,
 };
+#[cfg(test)]
+use crate::state::pattern::{Octave, Semitone, Slot, Track};
 use crate::state::sequence::Sequence;
-use crate::utils::{Adjustable, NonEmptyExt, TwoDigits, fresh_name, nonzero_len};
+use crate::utils::{TwoDigits, nonzero_len};
 
 pub(crate) const DELETE_LAST_SONG_PATTERN_ERROR: &str =
   "Deleting this pattern would make the song empty.";
 
-#[derive(Serialize, Deserialize)]
+/// An editable song and its session state.
+///
+/// Document fields are private and their accessors return shared references. Edits
+/// are applied through commands and transactions; loading establishes a snapshot,
+/// and save normalization may compact empty storage without an event.
+///
+/// For example, callers cannot mutate the sequence or patterns directly:
+///
+/// ```compile_fail
+/// # use hyjack::state::AppState;
+/// fn bypass_sequence(state: &mut AppState) {
+///   state.sequence().loop_region = Some((0, 0));
+/// }
+/// ```
+///
+/// ```compile_fail
+/// # use hyjack::state::AppState;
+/// fn bypass_pattern(state: &mut AppState) {
+///   state.patterns()[0].title = "Changed".to_owned();
+/// }
+/// ```
+#[derive(Clone, Serialize, Deserialize)]
 pub struct AppState {
-  pub hyjack_version: String,
-  pub song_title: String,
-  pub initial_bpm: NonZeroU8,
-  pub pattern_defaults: PatternDefaults,
-  pub track_titles: NonEmpty<String>,
-  pub patterns: NonEmpty<Pattern>,
-  pub sequence: Sequence,
-  pub instruments: Instruments,
+  hyjack_version: String,
+  song_title: String,
+  initial_bpm: NonZeroU8,
+  pattern_defaults: PatternDefaults,
+  track_titles: NonEmpty<String>,
+  patterns: NonEmpty<Pattern>,
+  sequence: Sequence,
+  instruments: Instruments,
   pub focus: Focus,
   #[serde(skip, default)]
   pub editor_settings: EditorSettings,
@@ -125,33 +148,23 @@ impl AppState {
   }
 
   pub fn save_to_file(&mut self, path: &Path) -> Result<()> {
-    self.prune_empty_tracks();
-    self.prune_empty_notes();
-    self.snap_note_velocities();
+    self.normalize_for_save()?;
     let json = serde_json::to_string_pretty(self)?;
     std::fs::write(path, json)?;
     Ok(())
   }
 
-  fn snap_note_velocities(&mut self) {
-    for pattern in self.patterns.iter_mut() {
-      for track in &mut pattern.tracks {
-        for slot in track.notes.iter_mut().flatten() {
-          if let Slot::Note(note) = slot
-            && note.velocity.0 != 0
-          {
-            // Zero represents note-off; rounding a narrow layer must not turn a note into one.
-            note.velocity = self
-              .instruments
-              .snap_velocity(note.instrument, note.velocity);
-            note.velocity.0 = note.velocity.0.max(1);
-          }
-        }
-      }
-    }
+  /// Prune empty storage and apply semantic save normalization before writing.
+  ///
+  /// The returned transaction records velocity changes, but not storage compaction.
+  /// Normalization happens before serialization and persists even if writing fails.
+  pub fn normalize_for_save(&mut self) -> Result<Option<Transaction>> {
+    self.prune_empty_tracks();
+    self.prune_empty_notes();
+    self.execute(Command::NormalizeVelocities)
   }
 
-  pub fn prune_empty_tracks(&mut self) {
+  fn prune_empty_tracks(&mut self) {
     for pattern in self.patterns.iter_mut() {
       while pattern
         .tracks
@@ -163,7 +176,7 @@ impl AppState {
     }
   }
 
-  pub fn prune_empty_notes(&mut self) {
+  fn prune_empty_notes(&mut self) {
     for pattern in self.patterns.iter_mut() {
       for track in &mut pattern.tracks {
         while track.notes.last().is_some_and(Option::is_none) {
@@ -174,8 +187,121 @@ impl AppState {
   }
 
   pub fn rename_song(&mut self, new_title: String) -> Result<()> {
-    let normalized = normalize_and_validate_name("Song title", &new_title)?;
-    self.song_title = normalized;
+    self.execute(Command::RenameSong { title: new_title })?;
+    Ok(())
+  }
+
+  pub fn song_title(&self) -> &str {
+    &self.song_title
+  }
+
+  pub fn hyjack_version(&self) -> &str {
+    &self.hyjack_version
+  }
+
+  pub fn initial_bpm(&self) -> NonZeroU8 {
+    self.initial_bpm
+  }
+
+  pub fn pattern_defaults(&self) -> &PatternDefaults {
+    &self.pattern_defaults
+  }
+
+  pub fn track_titles(&self) -> &NonEmpty<String> {
+    &self.track_titles
+  }
+
+  pub fn patterns(&self) -> &NonEmpty<Pattern> {
+    &self.patterns
+  }
+
+  pub fn sequence(&self) -> &Sequence {
+    &self.sequence
+  }
+
+  pub fn instruments(&self) -> &Instruments {
+    &self.instruments
+  }
+
+  /// Change only the serialized session focus, without editing the sequence.
+  pub fn sequence_focus_mut(&mut self) -> &mut usize {
+    &mut self.sequence.focus_index
+  }
+
+  pub fn to_previous_sequence_title(&mut self) {
+    self.sequence.to_previous_title();
+  }
+
+  pub fn to_next_sequence_title(&mut self) {
+    self.sequence.to_next_title();
+  }
+
+  pub fn to_previous_sequence_page(&mut self, page_size: usize) {
+    self.sequence.to_previous_page(page_size);
+  }
+
+  pub fn to_next_sequence_page(&mut self, page_size: usize) {
+    self.sequence.to_next_page(page_size);
+  }
+
+  pub fn to_first_sequence_title(&mut self) {
+    self.sequence.to_first_title();
+  }
+
+  pub fn to_last_sequence_title(&mut self) {
+    self.sequence.to_last_title();
+  }
+
+// Test fixtures can bypass the edit boundary to set up document state.
+
+  #[cfg(test)]
+  pub(crate) fn test_patterns_mut(&mut self) -> &mut NonEmpty<Pattern> {
+    &mut self.patterns
+  }
+
+  #[cfg(test)]
+  pub(crate) fn test_sequence_mut(&mut self) -> &mut Sequence {
+    &mut self.sequence
+  }
+
+  #[cfg(test)]
+  pub(crate) fn test_track_titles_mut(&mut self) -> &mut NonEmpty<String> {
+    &mut self.track_titles
+  }
+
+  #[cfg(test)]
+  pub(crate) fn test_pattern_defaults_mut(&mut self) -> &mut PatternDefaults {
+    &mut self.pattern_defaults
+  }
+
+  #[cfg(test)]
+  pub(crate) fn test_instruments_mut(&mut self) -> &mut Instruments {
+    &mut self.instruments
+  }
+
+  #[cfg(test)]
+  pub(crate) fn test_initial_bpm_mut(&mut self) -> &mut NonZeroU8 {
+    &mut self.initial_bpm
+  }
+
+  /// Prepare and apply an edit, returning its transaction when it changed the document.
+  pub fn execute(&mut self, command: Command) -> Result<Option<Transaction>> {
+    let transaction = command.prepare(self)?;
+    if let Some(transaction) = &transaction {
+      self.apply_transaction(transaction)?;
+    }
+    Ok(transaction)
+  }
+
+  /// Apply a prepared transaction atomically, rejecting changes based on stale state.
+  pub fn apply_transaction(&mut self, transaction: &Transaction) -> Result<()> {
+    // A single event validates before mutating; only compound edits need a staged clone.
+    if transaction.events().nth(1).is_none() {
+      return transaction.apply_to(self);
+    }
+    let mut staged = self.clone();
+    transaction.apply_to(&mut staged)?;
+    *self = staged;
     Ok(())
   }
 
@@ -350,52 +476,31 @@ impl AppState {
   }
 
   pub fn rename_focused_pattern(&mut self, new_title: String) -> Result<()> {
-    let normalized = normalize_and_validate_name("Pattern title", &new_title)?;
-    let old_title = self.get_current_pattern().title.clone();
-    let current_index = self.get_current_pattern_index();
-
-    let pattern_title_exists = {
-      self
-        .patterns
-        .iter()
-        .enumerate()
-        .any(|(index, pattern)| index != current_index && pattern.title == normalized)
-    };
-
-    if pattern_title_exists {
-      anyhow::bail!("Pattern title already exists");
-    }
-
-    let pattern = self
-      .patterns
-      .get_mut(self.get_current_pattern_index())
-      .unwrap();
-    pattern.title = normalized.clone();
-
-    self.sequence.titles.iter_mut().for_each(|title| {
-      if *title == old_title {
-        *title = normalized.clone();
-      }
-    });
-
+    self.execute(Command::RenamePattern {
+      pattern_index: self.get_current_pattern_index(),
+      title: new_title,
+    })?;
     Ok(())
+  }
+
+  /// Apply a sequence edit and update editor focus separately from document events.
+  pub fn edit_focused_sequence(&mut self, edit: SequenceEdit) -> Result<Option<Transaction>> {
+    let index = self.sequence.focus_index;
+    // Focus can move even when identical titles make the document edit a no-op.
+    let focus_index = edit::edit_sequence(&self.sequence, index, edit)?.focus_index;
+    let transaction = self.execute(Command::EditSequence { index, edit })?;
+    self.sequence.focus_index = focus_index;
+    Ok(transaction)
   }
 
   /// Duplicate the focused pattern and insert its title below the current sequence entry.
   pub fn duplicate_focused_pattern(&mut self) {
-    let mut pattern = self.get_current_pattern().clone();
-    pattern.title = fresh_name(
-      &pattern.title,
-      self.patterns.iter().map(|existing| existing.title.as_str()),
-    );
-
-    let focused_last_song_title = self.sequence.focus_index == self.sequence.end_of_song;
-    self.sequence.insert_title_at_focus(pattern.title.clone());
-    if focused_last_song_title {
-      self.sequence.end_of_song += 1;
-    }
+    self
+      .execute(Command::DuplicatePattern {
+        sequence_index: self.sequence.focus_index,
+      })
+      .expect("focused pattern must exist");
     self.sequence.focus_index += 1;
-    self.patterns.push(pattern);
   }
 
   pub fn can_delete_focused_pattern(&self) -> bool {
@@ -410,92 +515,36 @@ impl AppState {
 
   /// Delete the focused pattern and all references, while keeping the song nonempty.
   pub fn delete_focused_pattern(&mut self) -> Result<()> {
-    anyhow::ensure!(
-      self.can_delete_focused_pattern(),
-      DELETE_LAST_SONG_PATTERN_ERROR
-    );
-
-    let pattern_index = self.get_current_pattern_index();
-    let title = self.patterns[pattern_index].title.clone();
-    // Translate the focus and song boundary before removing any references.
-    let remaining_before = |index| {
-      self
-        .sequence
-        .titles
-        .iter()
-        .take(index)
-        .filter(|existing| **existing != title)
-        .count()
-    };
-    let preceding_titles = remaining_before(self.sequence.focus_index);
-    let remaining_song_titles = remaining_before(self.sequence.end_of_song + 1);
-
-    for index in (0..self.sequence.titles.len()).rev() {
-      if self.sequence.titles[index] == title {
-        self
-          .sequence
-          .titles
-          .remove(index)
-          .expect("deletion must leave a song title");
-      }
-    }
-    self
-      .patterns
-      .remove(pattern_index)
-      .expect("deletion must leave a song pattern");
+    let title = &self.sequence.titles[self.sequence.focus_index];
+    let preceding_titles = self
+      .sequence
+      .titles
+      .iter()
+      .take(self.sequence.focus_index)
+      .filter(|existing| *existing != title)
+      .count();
+    self.execute(Command::DeletePattern {
+      sequence_index: self.sequence.focus_index,
+    })?;
     self.sequence.focus_index = preceding_titles.min(self.sequence.titles.len() - 1);
-    self.sequence.end_of_song = remaining_song_titles - 1;
-    // Deleted references can invalidate the saved loop endpoints.
-    self.sequence.clear_loop_region();
     self.refocus_pattern();
     Ok(())
   }
 
   /// Create a new pattern from the song defaults and insert it below the focused sequence entry.
   pub fn insert_new_pattern(&mut self) {
-    let existing_titles: Vec<_> = self
-      .patterns
-      .iter()
-      .map(|pattern| pattern.title.as_str())
-      .collect();
-    let title = (0..)
-      .map(|number| match number {
-        0 => "New pattern".to_owned(),
-        number => format!("New pattern {number}"),
+    self
+      .execute(Command::InsertPattern {
+        sequence_index: self.sequence.focus_index,
       })
-      .find(|title| !existing_titles.contains(&title.as_str()))
-      .unwrap();
-    let pattern = self.pattern_defaults.make_pattern(title.clone());
-
-    let focused_last_song_title = self.sequence.focus_index == self.sequence.end_of_song;
-    self.sequence.insert_title_at_focus(title);
-    if focused_last_song_title {
-      self.sequence.end_of_song += 1;
-    }
+      .expect("sequence focus must be valid");
     self.sequence.focus_index += 1;
-    self.patterns.push(pattern);
     self.refocus_pattern();
   }
 
   /// Set the note at the current pattern focus, preserving an existing effect.
-  pub fn set_focused_note(&mut self, mut note: Note) {
-    if self.focus.track_index >= self.track_titles.len() {
-      return;
-    }
-    let pattern_index = self.get_current_pattern_index();
-    let Some(pattern) = self.patterns.get_mut(pattern_index) else {
-      return;
-    };
-    while pattern.tracks.len() <= self.focus.track_index {
-      pattern.tracks.push(Track { notes: vec![] });
-    }
-    if let Some(effect) = pattern
-      .get_slot(self.focus.row_index, self.focus.track_index)
-      .and_then(|slot| slot.effect())
-    {
-      note.effect = Some(effect);
-    }
-    pattern.set_note(self.focus.row_index, self.focus.track_index, note);
+  pub fn set_focused_note(&mut self, note: Note) {
+    self.edit_focused_slot(SlotEdit::SetNote(note));
   }
 
   /// Copy the focused note's octave, velocity, and instrument to the editor settings.
@@ -514,193 +563,81 @@ impl AppState {
 
   /// Remove the focused note while preserving its effect.
   pub fn remove_focused_note(&mut self) {
-    let pattern_index = self.get_current_pattern_index();
-    let Some(pattern) = self.patterns.get_mut(pattern_index) else {
-      return;
-    };
-    match pattern.get_slot(self.focus.row_index, self.focus.track_index) {
-      Some(Slot::Note(note)) => match note.effect {
-        Some(effect) => pattern.set_slot(
-          self.focus.row_index,
-          self.focus.track_index,
-          Slot::OnlyEffect(effect),
-        ),
-        None => pattern.remove_note(self.focus.row_index, self.focus.track_index),
-      },
-      Some(Slot::OnlyEffect(_)) | None => {}
-    }
+    self.edit_focused_slot(SlotEdit::RemoveNote);
   }
 
   /// Remove the entire slot at the current pattern focus.
   pub fn clear_focused_slot(&mut self) {
-    let pattern_index = self.get_current_pattern_index();
-    let Some(pattern) = self.patterns.get_mut(pattern_index) else {
-      return;
-    };
-    pattern.remove_note(self.focus.row_index, self.focus.track_index);
+    self.edit_focused_slot(SlotEdit::Clear);
   }
 
   /// Adjust the value in the focused pattern column.
   pub fn adjust_focused_note(&mut self, increase: bool, small_step: bool) {
-    let pattern_index = self.get_current_pattern_index();
-    let Some(pattern) = self.patterns.get_mut(pattern_index) else {
-      return;
-    };
-    let Some(mut slot) = pattern.get_slot(self.focus.row_index, self.focus.track_index) else {
-      return;
-    };
-
-    match (&mut slot, self.focus.track_column) {
-      (Slot::Note(note), TrackColumn::Note) => {
-        note.adjust((), increase, small_step);
-      }
-      (Slot::Note(note), TrackColumn::Instrument) => {
-        let max_instrument = self.instruments.max_index().unwrap_or(InstrumentIndex(0));
-        note.instrument.adjust(max_instrument, increase, small_step);
-      }
-      (Slot::Note(note), TrackColumn::Velocity) => {
-        self
-          .instruments
-          .adjust_velocity(note.instrument, &mut note.velocity, increase, small_step);
-      }
-      (slot, TrackColumn::Effect) => {
-        if let Some(effect) = slot.effect_mut() {
-          let value = effect.value_mut();
-          let step = if small_step { 1 } else { 10 };
-          let adjusted = if increase {
-            value.get().saturating_add(step)
-          } else {
-            value.get().saturating_sub(step)
-          };
-          *value = TwoDigits::new(adjusted.min(99)).unwrap();
-        }
-      }
-      (Slot::OnlyEffect(_), _) => {}
-    }
-
-    pattern.set_slot(self.focus.row_index, self.focus.track_index, slot);
+    self.edit_focused_slot(SlotEdit::Adjust {
+      column: self.focus.track_column,
+      increase,
+      small_step,
+    });
   }
 
   /// Set the value in the focused pattern column to its minimum or maximum.
   pub fn set_focused_note_to_bound(&mut self, maximum: bool) {
-    let pattern_index = self.get_current_pattern_index();
-    let Some(pattern) = self.patterns.get_mut(pattern_index) else {
-      return;
-    };
-    let Some(mut slot) = pattern.get_slot(self.focus.row_index, self.focus.track_index) else {
-      return;
-    };
-
-    match (&mut slot, self.focus.track_column) {
-      (Slot::Note(note), TrackColumn::Note) => {
-        note.octave = Octave(if maximum { Note::MAX_OCTAVE } else { 0 });
-        note.semitone = Semitone(if maximum { Note::MAX_SEMITONE } else { 0 });
-      }
-      (Slot::Note(note), TrackColumn::Instrument) => {
-        note.instrument = if maximum {
-          self.instruments.max_index().unwrap_or(InstrumentIndex(0))
-        } else {
-          InstrumentIndex(0)
-        };
-      }
-      (Slot::Note(note), TrackColumn::Velocity) => {
-        note.velocity = Velocity(if maximum { Velocity::MAX } else { 0 });
-      }
-      (slot, TrackColumn::Effect) => {
-        if let Some(effect) = slot.effect_mut() {
-          *effect.value_mut() = TwoDigits::new(if maximum { 99 } else { 0 }).unwrap();
-        }
-      }
-      (Slot::OnlyEffect(_), _) => {}
-    }
-
-    pattern.set_slot(self.focus.row_index, self.focus.track_index, slot);
+    self.edit_focused_slot(SlotEdit::SetBound {
+      column: self.focus.track_column,
+      maximum,
+    });
   }
 
   /// Set the instrument of the focused note from a digit typed in the pattern editor.
   pub fn set_focused_note_instrument_digit(&mut self, digit: u8, now: Instant) {
     let instrument = enter_digit(&mut self.instrument_digit_entry, digit, now);
 
-    let pattern_index = self.get_current_pattern_index();
-    let Some(pattern) = self.patterns.get_mut(pattern_index) else {
-      return;
-    };
-    let Some(mut note) = pattern.get_note(self.focus.row_index, self.focus.track_index) else {
-      return;
-    };
-
-    note.instrument = InstrumentIndex(instrument);
-    pattern.set_note(self.focus.row_index, self.focus.track_index, note);
+    self.edit_focused_slot(SlotEdit::SetInstrument(InstrumentIndex(instrument)));
   }
 
   /// Set the velocity of the focused note from a digit typed in the pattern editor.
   pub fn set_focused_note_velocity_digit(&mut self, digit: u8, now: Instant) {
     let velocity = enter_digit(&mut self.velocity_digit_entry, digit, now);
 
-    let pattern_index = self.get_current_pattern_index();
-    let Some(pattern) = self.patterns.get_mut(pattern_index) else {
-      return;
-    };
-    let Some(mut note) = pattern.get_note(self.focus.row_index, self.focus.track_index) else {
-      return;
-    };
-
-    note.velocity = Velocity(velocity);
-    pattern.set_note(self.focus.row_index, self.focus.track_index, note);
+    self.edit_focused_slot(SlotEdit::SetVelocity(Velocity(velocity)));
   }
 
   /// Replace the focused slot's effect and start a fresh effect digit entry.
   pub fn set_focused_note_effect(&mut self, effect: Option<Effect>) {
     self.effect_digit_entry = None;
-    if self.focus.track_index >= self.track_titles.len() {
-      return;
-    }
-    let pattern_index = self.get_current_pattern_index();
-    let Some(pattern) = self.patterns.get_mut(pattern_index) else {
-      return;
-    };
-    match (
-      pattern.get_slot(self.focus.row_index, self.focus.track_index),
-      effect,
-    ) {
-      (Some(Slot::Note(mut note)), effect) => {
-        note.effect = effect;
-        pattern.set_note(self.focus.row_index, self.focus.track_index, note);
-      }
-      (_, Some(effect)) => {
-        while pattern.tracks.len() <= self.focus.track_index {
-          pattern.tracks.push(Track { notes: vec![] });
-        }
-        pattern.set_slot(
-          self.focus.row_index,
-          self.focus.track_index,
-          Slot::OnlyEffect(effect),
-        );
-      }
-      (Some(Slot::OnlyEffect(_)), None) => {
-        pattern.remove_note(self.focus.row_index, self.focus.track_index);
-      }
-      (None, None) => {}
-    }
+    self.edit_focused_slot(SlotEdit::SetEffect(effect));
   }
 
   /// Set the focused effect value from a digit typed in the pattern editor.
   pub fn set_focused_note_effect_digit(&mut self, digit: u8, now: Instant) {
     assert!(digit <= 9, "effect digit must be between 0 and 9");
-    let pattern_index = self.get_current_pattern_index();
-    let Some(pattern) = self.patterns.get_mut(pattern_index) else {
+    if self
+      .get_current_pattern()
+      .get_slot(self.focus.row_index, self.focus.track_index)
+      .and_then(|slot| slot.effect())
+      .is_none()
+    {
       return;
-    };
-    let Some(mut slot) = pattern.get_slot(self.focus.row_index, self.focus.track_index) else {
-      return;
-    };
-    let Some(effect) = slot.effect_mut() else {
-      return;
-    };
+    }
 
     let value = enter_digit(&mut self.effect_digit_entry, digit, now);
-    *effect.value_mut() = TwoDigits::new(value).unwrap();
-    pattern.set_slot(self.focus.row_index, self.focus.track_index, slot);
+    self.edit_focused_slot(SlotEdit::SetEffectValue(TwoDigits::new(value).unwrap()));
+  }
+
+  fn edit_focused_slot(&mut self, edit: SlotEdit) {
+    let target = SlotTarget {
+      pattern_index: self.get_current_pattern_index(),
+      row_index: self.focus.row_index,
+      track_index: self.focus.track_index,
+    };
+    if target.row_index >= self.patterns[target.pattern_index].num_rows.get()
+      || target.track_index >= self.track_titles.len()
+    {
+      return;
+    }
+    self
+      .execute(Command::EditSlot { target, edit })
+      .expect("a focused slot edit must apply to the state it was prepared from");
   }
 
   pub fn step_rows(&mut self) {
@@ -781,6 +718,7 @@ mod tests {
   use std::path::PathBuf;
 
   use super::*;
+  use crate::state::edit::Event;
   use crate::state::instruments::{InstrumentIndex, InstrumentMetadata, InstrumentName};
   use crate::state::pattern::{Effect, Octave, Semitone, Track};
 
@@ -828,6 +766,29 @@ mod tests {
       velocity: Velocity(velocity),
       ..template.clone()
     }))
+  }
+
+  fn sparse_layered_state() -> AppState {
+    let mut state = layered_test_state();
+    let note = state.patterns[0].get_note(0, 0).unwrap();
+    state.patterns[0].num_rows = NonZero::new(4).unwrap();
+    // Both notes need snapping; trailing empty storage is compacted without events.
+    state.patterns[0].tracks[0].notes =
+      vec![note_slot(&note, 0, 70), note_slot(&note, 0, 20), None];
+    state.patterns[0].tracks.push(Track { notes: vec![None] });
+    state.track_titles.push("Empty track".to_owned());
+    state.sequence.titles.push("Pattern".to_owned());
+    state.sequence.end_of_song = 1;
+    state
+  }
+
+  fn single_layered_note_with_empty_storage(velocity: u8) -> AppState {
+    let mut state = layered_test_state();
+    let note = state.patterns[0].get_note(0, 0).unwrap();
+    state.patterns[0].num_rows = NonZero::new(2).unwrap();
+    state.patterns[0].tracks[0].notes = vec![note_slot(&note, 0, velocity), None];
+    state.patterns[0].tracks.push(Track { notes: vec![] });
+    state
   }
 
   #[test]
@@ -934,6 +895,119 @@ mod tests {
         );
       }
     }
+  }
+
+  #[test]
+  fn save_normalization_records_and_replays_only_semantic_changes() {
+    let mut state = sparse_layered_state();
+    let directory = tempfile::tempdir().unwrap();
+    let snapshot_path = directory.path().join("snapshot.json");
+    std::fs::write(&snapshot_path, serde_json::to_string(&state).unwrap()).unwrap();
+
+    let transaction = state.normalize_for_save().unwrap().unwrap();
+    let events = transaction.events().collect::<Vec<_>>();
+    assert_eq!(events.len(), 2);
+    for (event, row, before, after) in [(events[0], 0, 70, 60), (events[1], 1, 20, 10)] {
+      assert!(matches!(
+        event,
+        Event::SlotChanged {
+          target: SlotTarget { pattern_index: 0, track_index: 0, row_index },
+          before: Some(Slot::Note(previous)),
+          after: Some(Slot::Note(normalized)),
+          ..
+        } if *row_index == row && previous.velocity == Velocity(before)
+          && normalized.velocity == Velocity(after)
+      ));
+    }
+    assert_eq!(state.patterns[0].tracks.len(), 1);
+    assert_eq!(state.patterns[0].tracks[0].notes.len(), 2);
+    assert!(state.normalize_for_save().unwrap().is_none());
+    // A later pattern event must replay even though compaction had no event.
+    let rename = state
+      .execute(Command::RenamePattern {
+        pattern_index: 0,
+        title: "Renamed".to_owned(),
+      })
+      .unwrap()
+      .unwrap();
+
+    let mut replay = AppState::load_from_file(&snapshot_path).unwrap();
+    replay.sequence.focus_index = 1;
+    replay.focus.row_index = 3;
+    replay.apply_transaction(&transaction).unwrap();
+    for row in 0..2 {
+      assert_eq!(
+        replay.patterns[0].get_slot(row, 0),
+        state.patterns[0].get_slot(row, 0)
+      );
+    }
+    assert_eq!(replay.patterns[0].tracks.len(), 2);
+    assert_eq!(replay.patterns[0].tracks[0].notes.len(), 3);
+    assert_eq!(replay.sequence.focus_index, 1);
+    assert_eq!(replay.focus.row_index, 3);
+    replay.apply_transaction(&rename).unwrap();
+    assert_eq!(replay.patterns, state.patterns);
+    assert_eq!(replay.sequence.titles, state.sequence.titles);
+  }
+
+  #[test]
+  fn pattern_replay_rejects_semantic_changes_after_save_normalization() {
+    let mut state = sparse_layered_state();
+    let mut stale_pattern = state.clone();
+    let transaction = state.normalize_for_save().unwrap().unwrap();
+    let rename = state
+      .execute(Command::RenamePattern {
+        pattern_index: 0,
+        title: "Renamed".to_owned(),
+      })
+      .unwrap()
+      .unwrap();
+    stale_pattern.apply_transaction(&transaction).unwrap();
+    let note = stale_pattern.patterns[0].get_note(1, 0).unwrap();
+    stale_pattern.patterns[0].tracks[0].notes[1] = note_slot(&note, 0, 99);
+    let before = serde_json::to_value(&stale_pattern).unwrap();
+    assert!(stale_pattern.apply_transaction(&rename).is_err());
+    assert_eq!(serde_json::to_value(&stale_pattern).unwrap(), before);
+  }
+
+  #[test]
+  fn save_normalization_replay_rejects_stale_slots_atomically() {
+    let mut state = sparse_layered_state();
+    let mut stale = state.clone();
+    let transaction = state.normalize_for_save().unwrap().unwrap();
+    let note = stale.patterns[0].get_note(1, 0).unwrap();
+    // Make the second event stale to ensure the first one is rolled back.
+    stale.patterns[0].tracks[0].notes[1] = note_slot(&note, 0, 99);
+    let before = serde_json::to_value(&stale).unwrap();
+    assert!(stale.apply_transaction(&transaction).is_err());
+    assert_eq!(serde_json::to_value(&stale).unwrap(), before);
+  }
+
+  #[test]
+  fn save_compaction_without_velocity_changes_produces_no_transaction() {
+    let mut state = single_layered_note_with_empty_storage(60);
+
+    assert!(state.normalize_for_save().unwrap().is_none());
+    assert_eq!(state.patterns[0].tracks.len(), 1);
+    assert_eq!(state.patterns[0].tracks[0].notes.len(), 1);
+    assert_eq!(
+      state.patterns[0].get_note(0, 0).unwrap().velocity,
+      Velocity(60)
+    );
+  }
+
+  #[test]
+  fn failed_save_still_normalizes_editor() {
+    let mut state = single_layered_note_with_empty_storage(70);
+    let directory = tempfile::tempdir().unwrap();
+
+    assert!(state.save_to_file(directory.path()).is_err());
+    assert_eq!(state.patterns[0].tracks.len(), 1);
+    assert_eq!(state.patterns[0].tracks[0].notes.len(), 1);
+    assert_eq!(
+      state.patterns[0].get_note(0, 0).unwrap().velocity,
+      Velocity(60)
+    );
   }
 
   #[test]

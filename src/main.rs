@@ -7,8 +7,7 @@ use anyhow::Result;
 use crossterm::cursor::Show;
 use crossterm::execute;
 use crossterm::terminal::{
-  LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
-  supports_keyboard_enhancement,
+  LeaveAlternateScreen, disable_raw_mode, enable_raw_mode, supports_keyboard_enhancement,
 };
 use hyjack::app::run_app;
 use hyjack::player::select_midi_sink;

@@ -196,7 +196,7 @@ fn place_events(segments: &mut [Segment], events: Vec<Event>, instruments: &[u32
 
 fn timeline(song: &AppState, instruments: &[u32]) -> Result<Vec<Segment>> {
   let mut patterns = HashMap::new();
-  for pattern in &song.patterns {
+  for pattern in song.patterns() {
     ensure!(
       patterns.insert(pattern.title.as_str(), pattern).is_none(),
       "duplicate pattern title {:?}",
@@ -207,12 +207,12 @@ fn timeline(song: &AppState, instruments: &[u32]) -> Result<Vec<Segment>> {
   let mut segments: Vec<Segment> = Vec::new();
   let mut events = Vec::new();
   let mut time = 0.0;
-  let mut bpm = song.initial_bpm.get();
+  let mut bpm = song.initial_bpm().get();
   for title in song
-    .sequence
+    .sequence()
     .titles
     .iter()
-    .take(song.sequence.end_of_song + 1)
+    .take(song.sequence().end_of_song + 1)
   {
     let pattern = patterns
       .get(title.as_str())
@@ -306,7 +306,7 @@ fn convert(song: &AppState, template: &str) -> Result<String> {
   let mut timeline = String::from("<BPMTimeLine>");
   let mut names: Vec<String> = Vec::new();
   let mut rendered: Vec<(&str, usize, &[RenderNote], String)> = Vec::new();
-  let mut current_bpm = song.initial_bpm.get();
+  let mut current_bpm = song.initial_bpm().get();
   let mut has_markers = false;
 
   for (bar, segment) in segments.iter().enumerate() {
@@ -353,9 +353,9 @@ fn convert(song: &AppState, template: &str) -> Result<String> {
   let replacements = [
     (
       "name",
-      format!("<name>{}</name>", xml_text(&song.song_title)?),
+      format!("<name>{}</name>", xml_text(song.song_title())?),
     ),
-    ("bpm", format!("<bpm>{}</bpm>", song.initial_bpm)),
+    ("bpm", format!("<bpm>{}</bpm>", song.initial_bpm())),
     ("patternList", patterns),
     ("patternSequence", sequence),
     ("BPMTimeLine", timeline),
@@ -518,6 +518,7 @@ mod tests {
 
   use hyjack::state::instruments::{InstrumentIndex, Instruments};
   use hyjack::state::pattern::{Octave, Pattern, Semitone, Track, Velocity};
+  use hyjack::state::sequence::Sequence;
   use hyjack::utils::TwoDigits;
   use nonempty::NonEmpty;
 
@@ -552,12 +553,33 @@ mod tests {
     TwoDigits::new(number).unwrap()
   }
 
-  fn song() -> AppState {
-    AppState::new_stub(
+  struct SongFixture {
+    state: AppState,
+    patterns: NonEmpty<Pattern>,
+    sequence: Sequence,
+  }
+
+  impl SongFixture {
+    fn snapshot(&self) -> AppState {
+      // Build an initial document snapshot rather than bypassing AppState's edit boundary.
+      let mut snapshot = serde_json::to_value(&self.state).unwrap();
+      snapshot["patterns"] = serde_json::to_value(&self.patterns).unwrap();
+      snapshot["sequence"] = serde_json::to_value(&self.sequence).unwrap();
+      serde_json::from_value(snapshot).unwrap()
+    }
+  }
+
+  fn song() -> SongFixture {
+    let state = AppState::new_stub(
       "Test & <song>".to_owned(),
       NonZeroU8::new(90).unwrap(),
       Instruments::DirectMapped(vec![]),
-    )
+    );
+    SongFixture {
+      patterns: state.patterns().clone(),
+      sequence: state.sequence().clone(),
+      state,
+    }
   }
 
   fn text<'a>(node: Node<'a, '_>, name: &str) -> &'a str {
@@ -591,7 +613,7 @@ mod tests {
     });
     song.sequence.titles.push("Pattern 1".to_owned());
     song.sequence.end_of_song = 1;
-    let output = convert(&song, TEMPLATE).unwrap();
+    let output = convert(&song.snapshot(), TEMPLATE).unwrap();
     let document = Document::parse(&output).unwrap();
     let root = document.root_element();
     assert_eq!(text(root, "name"), "Test & <song>");
@@ -677,7 +699,7 @@ mod tests {
     song.sequence.titles =
       NonEmpty::from_vec(vec!["Pattern 1".into(), "Early".into(), "Pattern 1".into()]).unwrap();
     song.sequence.end_of_song = 2;
-    let output = convert(&song, TEMPLATE).unwrap();
+    let output = convert(&song.snapshot(), TEMPLATE).unwrap();
     let doc = Document::parse(&output).unwrap();
     let root = doc.root_element();
     let groups: Vec<_> = child(root, "patternSequence")
@@ -707,13 +729,18 @@ mod tests {
     song.patterns.head.tracks = vec![Track {
       notes: vec![note(2, 99, None)],
     }];
-    assert!(format!("{:#}", convert(&song, TEMPLATE).unwrap_err()).contains("index 2"));
+    assert!(format!("{:#}", convert(&song.snapshot(), TEMPLATE).unwrap_err()).contains("index 2"));
     song.patterns.head.tracks.clear();
     song.patterns.head.num_rows = NonZero::new(1).unwrap();
     song.patterns.head.rows_per_beat = NonZeroU8::new(255).unwrap();
-    assert!(format!("{:#}", convert(&song, TEMPLATE).unwrap_err()).contains("shorter than one"));
+    assert!(
+      format!("{:#}", convert(&song.snapshot(), TEMPLATE).unwrap_err())
+        .contains("shorter than one")
+    );
     let duplicate = TEMPLATE.replace("<id>7</id>", "<id>42</id>");
-    assert!(format!("{:#}", convert(&song, &duplicate).unwrap_err()).contains("duplicate"));
+    assert!(
+      format!("{:#}", convert(&song.snapshot(), &duplicate).unwrap_err()).contains("duplicate")
+    );
   }
 
   #[test]
@@ -724,7 +751,7 @@ mod tests {
     song.patterns.head.tracks = vec![Track {
       notes: vec![effect(Effect::SetTempo(value(20))); 7],
     }];
-    let output = convert(&song, TEMPLATE).unwrap();
+    let output = convert(&song.snapshot(), TEMPLATE).unwrap();
     let document = Document::parse(&output).unwrap();
     let sizes: Vec<usize> = child(document.root_element(), "patternList")
       .unwrap()
@@ -749,7 +776,7 @@ mod tests {
         notes: vec![note(1, 99, Some(Effect::Delay(value(99))))],
       },
     ];
-    let output = convert(&song, TEMPLATE).unwrap();
+    let output = convert(&song.snapshot(), TEMPLATE).unwrap();
     let document = Document::parse(&output).unwrap();
     let pattern = child(document.root_element(), "patternList")
       .unwrap()

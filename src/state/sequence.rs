@@ -6,9 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::utils::NonEmptyExt;
 
-#[derive(Debug, PartialEq)]
-#[cfg_attr(test, derive(Clone))]
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Sequence {
   pub titles: NonEmpty<String>,
   pub focus_index: usize,
@@ -65,7 +63,7 @@ impl Sequence {
   }
 
   /// Move the focused title up by one position.
-  pub fn move_title_up(&mut self) {
+  pub(crate) fn move_title_up(&mut self) {
     if self.focus_index > 0 {
       if self.end_of_song + 1 == self.focus_index {
         // If the title is right after the end of the song, we move the end down instead
@@ -82,7 +80,7 @@ impl Sequence {
 
   /// Move the focused title down by one position. Returns an error message if the move is
   /// is blocked.
-  pub fn move_title_down(&mut self) -> Option<String> {
+  pub(crate) fn move_title_down(&mut self) -> Option<String> {
     if self.focus_index == 0 && self.end_of_song == 0 {
       return Some("Cannot move the only song title down.".to_string());
     }
@@ -101,7 +99,7 @@ impl Sequence {
   }
 
   /// Duplicate the focused title just below the current position.
-  pub fn duplicate_focused_title(&mut self) {
+  pub(crate) fn duplicate_focused_title(&mut self) {
     let idx = self.focus_index;
     let focused_title = self.titles[idx].clone();
     self.titles.insert(idx + 1, focused_title);
@@ -114,7 +112,7 @@ impl Sequence {
   }
 
   /// Insert a new title at the specified index.
-  pub fn insert_title_at(&mut self, index: usize, title: String) {
+  pub(crate) fn insert_title_at(&mut self, index: usize, title: String) {
     let idx = index.min(self.titles.len());
     self.titles.insert(idx, title);
 
@@ -128,13 +126,13 @@ impl Sequence {
   }
 
   /// Insert a new title right after the current focus.
-  pub fn insert_title_at_focus(&mut self, title: String) {
+  pub(crate) fn insert_title_at_focus(&mut self, title: String) {
     self.insert_title_at(self.focus_index + 1, title);
   }
 
   /// Soft remove the focused title. If it is the only occurrence, keep it by moving it to
   /// the end of the pool instead.
-  pub fn soft_remove_focused_title(&mut self) -> Option<String> {
+  pub(crate) fn soft_remove_focused_title(&mut self) -> Option<String> {
     let idx = self.focus_index;
 
     if idx == 0 && self.end_of_song == 0 {
@@ -187,11 +185,11 @@ impl Sequence {
     self.end_of_song = self.end_of_song.min(last_pattern_index);
   }
 
-  pub fn clear_loop_region(&mut self) {
+  pub(crate) fn clear_loop_region(&mut self) {
     self.loop_region = None;
   }
 
-  pub fn extend_loop_region(&mut self) {
+  pub(crate) fn extend_loop_region(&mut self) {
     match self.loop_region {
       Some((start, end)) => {
         if self.focus_index < start || self.focus_index > end {
