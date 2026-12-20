@@ -46,7 +46,7 @@ pub fn draw_ui(
   let (remaining_area, sequence_viewport_height) = draw_sequence_panel(
     frame,
     remaining_area,
-    &app.sequence,
+    app.sequence(),
     sequence_is_active,
     sequence_scroll_state,
   );

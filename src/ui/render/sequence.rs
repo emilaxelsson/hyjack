@@ -148,7 +148,7 @@ mod tests {
   use crate::state::minimal_song;
 
   fn sequence_with_pool() -> Sequence {
-    let mut sequence = minimal_song().sequence;
+    let mut sequence = minimal_song().sequence().clone();
     sequence.duplicate_focused_title();
     sequence.duplicate_focused_title();
     sequence.end_of_song = 1;

@@ -615,7 +615,7 @@ impl Transaction {
             }
             pattern.set_slot(target.row_index, target.track_index, slot.clone());
           } else {
-            pattern.remove_note(target.row_index, target.track_index);
+            pattern.clear_slot(target.row_index, target.track_index);
           }
         }
         Event::SequenceChanged { before, after } => {
@@ -1143,11 +1143,20 @@ mod tests {
     assert_eq!(serde_json::to_value(&state).unwrap(), snapshot);
   }
 
+  fn state_with_two_sequence_entries() -> AppState {
+    let mut state = test_state();
+    state
+      .execute(Command::EditSequence {
+        index: 0,
+        edit: SequenceEdit::Duplicate,
+      })
+      .unwrap();
+    state
+  }
+
   #[test]
   fn sequence_focus_moves_even_when_swapping_identical_titles_is_a_noop() {
-    let mut state = test_state();
-    state.sequence.titles.push("Pattern".to_owned());
-    state.sequence.end_of_song = 1;
+    let mut state = state_with_two_sequence_entries();
     assert!(
       state
         .edit_focused_sequence(SequenceEdit::MoveDown)
@@ -1155,5 +1164,40 @@ mod tests {
         .is_none()
     );
     assert_eq!(state.sequence.focus_index, 1);
+  }
+
+  #[test]
+  fn sequence_navigation_preserves_document_data() {
+    let mut state = state_with_two_sequence_entries();
+    let document = SequenceDocument::from(state.sequence());
+
+    state.to_next_sequence_title();
+    assert_eq!(state.sequence().focus_index, 1);
+    state.to_previous_sequence_title();
+    assert_eq!(state.sequence().focus_index, 0);
+    state.to_last_sequence_title();
+    assert_eq!(state.sequence().focus_index, 1);
+    state.to_previous_sequence_page(1);
+    assert_eq!(state.sequence().focus_index, 0);
+    state.to_next_sequence_page(1);
+    assert_eq!(state.sequence().focus_index, 1);
+    state.to_first_sequence_title();
+    assert_eq!(state.sequence().focus_index, 0);
+    *state.sequence_focus_mut() = 1;
+    assert_eq!(state.sequence().focus_index, 1);
+
+    assert_eq!(SequenceDocument::from(state.sequence()), document);
+  }
+
+  #[test]
+  fn sequence_focus_is_preserved_in_snapshots() {
+    let mut state = state_with_two_sequence_entries();
+    state.to_next_sequence_title();
+    let document = SequenceDocument::from(state.sequence());
+
+    let snapshot = serde_json::to_string(&state).unwrap();
+    let loaded: AppState = serde_json::from_str(&snapshot).unwrap();
+    assert_eq!(loaded.sequence().focus_index, 1);
+    assert_eq!(SequenceDocument::from(loaded.sequence()), document);
   }
 }

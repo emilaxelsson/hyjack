@@ -170,16 +170,16 @@ mod tests {
 
   fn parse_instruments(xml: &str) -> Vec<InstrumentMetadata> {
     let state = convert(xml).unwrap();
-    let Instruments::DirectMapped(instruments) = state.instruments;
-    instruments
+    let Instruments::DirectMapped(instruments) = state.instruments();
+    instruments.clone()
   }
 
   #[test]
   fn preserves_metadata_and_converts_example() {
     let state = convert(include_str!("../../examples/GMRockKit_template.h2song")).unwrap();
     assert_eq!(state.song_title(), "Untitled Song");
-    assert_eq!(state.initial_bpm.get(), 120);
-    let Instruments::DirectMapped(instruments) = state.instruments;
+    assert_eq!(state.initial_bpm().get(), 120);
+    let Instruments::DirectMapped(instruments) = state.instruments();
     assert_eq!(instruments.len(), 18);
     assert_eq!(instruments[0].name.0, "Kick");
     assert!(instruments[0].velocity_boundaries.is_empty());
@@ -242,7 +242,7 @@ mod tests {
       </instrumentList></song>"#;
     let state = convert(xml).unwrap();
     assert_eq!(state.song_title(), "Test & Song");
-    assert_eq!(state.initial_bpm.get(), 121);
+    assert_eq!(state.initial_bpm().get(), 121);
     let instruments = parse_instruments(xml);
     assert_eq!(
       instruments

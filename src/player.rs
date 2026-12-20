@@ -180,8 +180,8 @@ impl Player {
       bail!("Player is already running");
     }
 
-    let sequence_index = song.sequence.focus_index;
-    if sequence_index <= song.sequence.end_of_song {
+    let sequence_index = song.sequence().focus_index;
+    if sequence_index <= song.sequence().end_of_song {
       self.state.sequence_index = sequence_index;
       self.state.row_index = song.focus.row_index;
     } else {
@@ -233,7 +233,7 @@ impl Player {
     now: Instant,
   ) -> Result<()> {
     let previous_index = self.state.sequence_index;
-    self.state.next_pattern(song.sequence.end_of_song);
+    self.state.next_pattern(song.sequence().end_of_song);
     if self.state.sequence_index != previous_index {
       self.reschedule(song, midi, now)?;
     }
@@ -457,12 +457,12 @@ fn row_duration(bpm: NonZeroU8, rows_per_beat: NonZeroU8) -> Duration {
 
 fn pattern_at(song: &AppState, sequence_index: usize) -> Result<&Pattern> {
   let title = song
-    .sequence
+    .sequence()
     .titles
     .get(sequence_index)
     .ok_or_else(|| anyhow::anyhow!("Player sequence index is out of bounds"))?;
   song
-    .patterns
+    .patterns()
     .iter()
     .find(|pattern| pattern.title == *title)
     .ok_or_else(|| anyhow::anyhow!("Pattern not found: {title}"))
@@ -480,14 +480,14 @@ impl Timeline {
   /// sequence entry does not name a pattern.
   fn from_song(song: &AppState) -> Result<Self> {
     let last_song_index = song
-      .sequence
+      .sequence()
       .end_of_song
-      .min(song.sequence.titles.len() - 1);
-    let (loop_start, loop_end) = song.sequence.loop_region.unwrap_or((0, last_song_index));
+      .min(song.sequence().titles.len() - 1);
+    let (loop_start, loop_end) = song.sequence().loop_region.unwrap_or((0, last_song_index));
     if loop_start > loop_end || loop_end > last_song_index {
       bail!("Loop region is outside the playable song");
     }
-    let mut bpm = song.initial_bpm;
+    let mut bpm = song.initial_bpm();
     let mut start_time = Duration::ZERO;
     let mut rows = Vec::with_capacity(last_song_index + 1);
     let mut notes = Vec::new();
@@ -583,9 +583,9 @@ impl Timeline {
 /// Resets the cursor to the beginning when the selected pattern cannot be found.
 fn normalize_position(song: &AppState, player: &mut PlayerState) {
   let last_song_index = song
-    .sequence
+    .sequence()
     .end_of_song
-    .min(song.sequence.titles.len() - 1);
+    .min(song.sequence().titles.len() - 1);
   player.sequence_index = player.sequence_index.min(last_song_index);
   match current_pattern(song, player) {
     Ok(pattern) => {
@@ -609,9 +609,9 @@ fn advance_position(
     player.row_index += 1;
   } else {
     let last_song_index = song
-      .sequence
+      .sequence()
       .end_of_song
-      .min(song.sequence.titles.len() - 1);
+      .min(song.sequence().titles.len() - 1);
     player.sequence_index = if player.sequence_index == loop_end {
       loop_start
     } else if player.sequence_index >= last_song_index {
@@ -670,25 +670,25 @@ mod tests {
   /// Five one-row patterns with distinct pitches; each row lasts 125 ms.
   fn song_with_distinct_patterns() -> AppState {
     let mut state = minimal_song();
-    state.patterns[0].tracks.push(Track {
+    state.test_patterns_mut()[0].tracks.push(Track {
       notes: vec![Some(pitched_note(0, 1, None))],
     });
     for index in 1..5 {
-      let mut pattern = state.patterns[0].clone();
+      let mut pattern = state.patterns()[0].clone();
       pattern.title = format!("Pattern {index}");
       pattern.tracks[0].notes[0] = Some(pitched_note(index, 1, None));
-      state.sequence.titles.push(pattern.title.clone());
-      state.patterns.push(pattern);
+      state.test_sequence_mut().titles.push(pattern.title.clone());
+      state.test_patterns_mut().push(pattern);
     }
-    state.sequence.end_of_song = 4;
+    state.test_sequence_mut().end_of_song = 4;
     state
   }
 
   #[test]
   fn loop_region_schedules_intro_and_early_notes_without_playing_the_outro() {
     let mut state = song_with_distinct_patterns();
-    state.sequence.loop_region = Some((1, 2));
-    state.patterns[1].tracks[0].notes[0] = Some(pitched_note(1, 1, Some(-20)));
+    state.test_sequence_mut().loop_region = Some((1, 2));
+    state.test_patterns_mut()[1].tracks[0].notes[0] = Some(pitched_note(1, 1, Some(-20)));
     let now = Instant::now();
     let mut player = Player::default();
     let mut midi = RecordingMidiSink(Vec::new());
@@ -729,11 +729,11 @@ mod tests {
   #[test]
   fn single_pattern_loop_waits_for_last_row_and_repeats_delayed_notes() {
     let mut state = song_with_distinct_patterns();
-    state.sequence.loop_region = Some((4, 4));
-    state.sequence.focus_index = 4;
+    state.test_sequence_mut().loop_region = Some((4, 4));
+    state.test_sequence_mut().focus_index = 4;
     state.focus.row_index = 1;
-    state.patterns[4].num_rows = std::num::NonZero::new(2).unwrap();
-    state.patterns[4].tracks[0].notes = vec![
+    state.test_patterns_mut()[4].num_rows = std::num::NonZero::new(2).unwrap();
+    state.test_patterns_mut()[4].tracks[0].notes = vec![
       Some(pitched_note(4, 1, Some(40))),
       Some(pitched_note(5, 1, None)),
     ];
@@ -773,8 +773,8 @@ mod tests {
   #[test]
   fn starting_and_seeking_after_loop_region_play_to_song_end_before_looping() {
     let mut state = song_with_distinct_patterns();
-    state.sequence.loop_region = Some((1, 2));
-    state.sequence.focus_index = 3;
+    state.test_sequence_mut().loop_region = Some((1, 2));
+    state.test_sequence_mut().focus_index = 3;
     let now = Instant::now();
     let mut player = Player::default();
     let mut midi = RecordingMidiSink(Vec::new());
@@ -832,8 +832,8 @@ mod tests {
   #[test]
   fn starting_inside_loop_repeats_only_the_selected_region() {
     let mut state = song_with_distinct_patterns();
-    state.sequence.loop_region = Some((1, 2));
-    state.sequence.focus_index = 2;
+    state.test_sequence_mut().loop_region = Some((1, 2));
+    state.test_sequence_mut().focus_index = 2;
     let now = Instant::now();
     let mut player = Player::default();
     let mut midi = RecordingMidiSink(Vec::new());
@@ -861,7 +861,7 @@ mod tests {
   fn invalid_loop_regions_fail_to_start() {
     let mut state = song_with_distinct_patterns();
     for region in [(2, 1), (1, 5)] {
-      state.sequence.loop_region = Some(region);
+      state.test_sequence_mut().loop_region = Some(region);
       let mut player = Player::default();
       assert!(
         player
@@ -912,19 +912,19 @@ mod tests {
   #[test]
   fn jump_reschedules_delayed_and_early_notes() {
     let mut state = minimal_song();
-    state.patterns[0].num_rows = std::num::NonZero::new(2).unwrap();
-    state.patterns[0].tracks.push(Track {
+    state.test_patterns_mut()[0].num_rows = std::num::NonZero::new(2).unwrap();
+    state.test_patterns_mut()[0].tracks.push(Track {
       notes: vec![Some(pitched_note(0, 1, Some(90)))],
     });
-    let mut target = state.patterns[0].clone();
+    let mut target = state.patterns()[0].clone();
     target.title = "Target".to_owned();
     target.tracks[0].notes = vec![
       Some(pitched_note(4, 2, Some(-30))),
       Some(pitched_note(5, 2, Some(30))),
     ];
-    state.patterns.push(target);
-    state.sequence.titles.push("Target".to_owned());
-    state.sequence.end_of_song = 1;
+    state.test_patterns_mut().push(target);
+    state.test_sequence_mut().titles.push("Target".to_owned());
+    state.test_sequence_mut().end_of_song = 1;
     let start = Instant::now();
     let jump = start + Duration::from_millis(25);
     let mut player = Player::default();
@@ -959,7 +959,7 @@ mod tests {
   #[test]
   fn blocked_next_jump_preserves_active_playback_schedule() {
     let mut state = minimal_song();
-    state.patterns[0].tracks.push(Track {
+    state.test_patterns_mut()[0].tracks.push(Track {
       notes: vec![Some(pitched_note(0, 1, Some(90)))],
     });
     let start = Instant::now();
@@ -984,7 +984,7 @@ mod tests {
   #[test]
   fn restart_replays_the_current_first_row() {
     let mut state = minimal_song();
-    state.patterns[0].tracks.push(Track {
+    state.test_patterns_mut()[0].tracks.push(Track {
       notes: vec![Some(pitched_note(0, 1, None))],
     });
     let start = Instant::now();
@@ -1012,8 +1012,8 @@ mod tests {
   #[test]
   fn playback_dispatches_notes_at_deadlines_without_advancing_the_row() {
     let mut state = minimal_song();
-    state.patterns[0].num_rows = std::num::NonZero::new(2).unwrap();
-    state.patterns[0].tracks = vec![
+    state.test_patterns_mut()[0].num_rows = std::num::NonZero::new(2).unwrap();
+    state.test_patterns_mut()[0].tracks = vec![
       Track {
         notes: vec![
           Some(pitched_note(0, 1, None)),
@@ -1097,8 +1097,8 @@ mod tests {
   #[test]
   fn late_ticks_process_all_events_in_time_and_track_order() {
     let mut state = minimal_song();
-    state.patterns[0].num_rows = std::num::NonZero::new(2).unwrap();
-    state.patterns[0].tracks = vec![
+    state.test_patterns_mut()[0].num_rows = std::num::NonZero::new(2).unwrap();
+    state.test_patterns_mut()[0].tracks = vec![
       Track {
         notes: vec![
           Some(pitched_note(0, 1, Some(30))),
@@ -1150,7 +1150,7 @@ mod tests {
   #[test]
   fn early_first_row_note_repeats_before_one_row_loop_boundaries() {
     let mut state = minimal_song();
-    state.patterns[0].tracks.push(Track {
+    state.test_patterns_mut()[0].tracks.push(Track {
       notes: vec![Some(pitched_note(0, 1, Some(-90)))],
     });
     let now = Instant::now();
@@ -1184,11 +1184,11 @@ mod tests {
   #[test]
   fn repeated_pattern_occurrences_and_loops_each_play_once() {
     let mut state = minimal_song();
-    state.patterns[0].tracks.push(Track {
+    state.test_patterns_mut()[0].tracks.push(Track {
       notes: vec![Some(pitched_note(0, 1, Some(30)))],
     });
-    state.sequence.titles.push("Pattern".to_owned());
-    state.sequence.end_of_song = 1;
+    state.test_sequence_mut().titles.push("Pattern".to_owned());
+    state.test_sequence_mut().end_of_song = 1;
     let now = Instant::now();
     let mut player = Player::default();
     let mut midi = RecordingMidiSink(Vec::new());
@@ -1227,7 +1227,7 @@ mod tests {
   #[test]
   fn stopping_discards_pending_delayed_notes() {
     let mut state = minimal_song();
-    state.patterns[0].tracks.push(Track {
+    state.test_patterns_mut()[0].tracks.push(Track {
       notes: vec![Some(pitched_note(0, 1, Some(90)))],
     });
     let now = Instant::now();
@@ -1248,19 +1248,19 @@ mod tests {
   #[test]
   fn past_early_note_from_next_loop_is_not_clamped_on_mid_song_start() {
     let mut state = minimal_song();
-    state.patterns[0].rows_per_beat = NonZeroU8::new(1).unwrap();
-    state.patterns[0].tracks.push(Track {
+    state.test_patterns_mut()[0].rows_per_beat = NonZeroU8::new(1).unwrap();
+    state.test_patterns_mut()[0].tracks.push(Track {
       notes: vec![Some(pitched_note(0, 1, Some(-90)))],
     });
-    let mut short_pattern = state.patterns[0].clone();
+    let mut short_pattern = state.patterns()[0].clone();
     short_pattern.title = "Short".to_owned();
     short_pattern.num_rows = std::num::NonZero::new(20).unwrap();
     short_pattern.rows_per_beat = NonZeroU8::new(16).unwrap();
     short_pattern.tracks.clear();
-    state.patterns.push(short_pattern);
-    state.sequence.titles.push("Short".to_owned());
-    state.sequence.end_of_song = 1;
-    state.sequence.focus_index = 1;
+    state.test_patterns_mut().push(short_pattern);
+    state.test_sequence_mut().titles.push("Short".to_owned());
+    state.test_sequence_mut().end_of_song = 1;
+    state.test_sequence_mut().focus_index = 1;
     state.focus.row_index = 19;
     let now = Instant::now();
     let mut player = Player::default();
@@ -1288,8 +1288,8 @@ mod tests {
   #[test]
   fn starting_mid_song_clamps_future_rows_without_replaying_earlier_rows() {
     let mut state = minimal_song();
-    state.patterns[0].num_rows = std::num::NonZero::new(3).unwrap();
-    state.patterns[0].tracks = vec![
+    state.test_patterns_mut()[0].num_rows = std::num::NonZero::new(3).unwrap();
+    state.test_patterns_mut()[0].tracks = vec![
       Track {
         notes: vec![
           Some(pitched_note(0, 1, None)),
@@ -1336,18 +1336,18 @@ mod tests {
   #[test]
   fn early_note_can_cross_multiple_rows_and_a_pattern_boundary() {
     let mut state = minimal_song();
-    state.patterns[0].num_rows = std::num::NonZero::new(20).unwrap();
-    state.patterns[0].rows_per_beat = NonZeroU8::new(16).unwrap();
-    let mut long_pattern = state.patterns[0].clone();
+    state.test_patterns_mut()[0].num_rows = std::num::NonZero::new(20).unwrap();
+    state.test_patterns_mut()[0].rows_per_beat = NonZeroU8::new(16).unwrap();
+    let mut long_pattern = state.patterns()[0].clone();
     long_pattern.title = "Long".to_owned();
     long_pattern.num_rows = std::num::NonZero::new(1).unwrap();
     long_pattern.rows_per_beat = NonZeroU8::new(1).unwrap();
     long_pattern.tracks.push(Track {
       notes: vec![Some(pitched_note(4, 1, Some(-90)))],
     });
-    state.patterns.push(long_pattern);
-    state.sequence.titles.push("Long".to_owned());
-    state.sequence.end_of_song = 1;
+    state.test_patterns_mut().push(long_pattern);
+    state.test_sequence_mut().titles.push("Long".to_owned());
+    state.test_sequence_mut().end_of_song = 1;
 
     let now = Instant::now();
     let mut player = Player::default();
@@ -1386,19 +1386,19 @@ mod tests {
   #[test]
   fn starting_mid_song_clamps_a_later_pattern_note_that_is_already_due() {
     let mut state = minimal_song();
-    state.patterns[0].num_rows = std::num::NonZero::new(20).unwrap();
-    state.patterns[0].rows_per_beat = NonZeroU8::new(16).unwrap();
-    state.patterns[0].tracks.push(Track {
+    state.test_patterns_mut()[0].num_rows = std::num::NonZero::new(20).unwrap();
+    state.test_patterns_mut()[0].rows_per_beat = NonZeroU8::new(16).unwrap();
+    state.test_patterns_mut()[0].tracks.push(Track {
       notes: vec![Some(pitched_note(0, 1, None))],
     });
-    let mut long_pattern = state.patterns[0].clone();
+    let mut long_pattern = state.patterns()[0].clone();
     long_pattern.title = "Long".to_owned();
     long_pattern.num_rows = std::num::NonZero::new(1).unwrap();
     long_pattern.rows_per_beat = NonZeroU8::new(1).unwrap();
     long_pattern.tracks[0].notes = vec![Some(pitched_note(4, 2, Some(-90)))];
-    state.patterns.push(long_pattern);
-    state.sequence.titles.push("Long".to_owned());
-    state.sequence.end_of_song = 1;
+    state.test_patterns_mut().push(long_pattern);
+    state.test_sequence_mut().titles.push("Long".to_owned());
+    state.test_sequence_mut().end_of_song = 1;
     state.focus.row_index = 19;
 
     let now = Instant::now();
@@ -1430,7 +1430,7 @@ mod tests {
       Some(Effect::Advance(TwoDigits::new(30).unwrap())),
       Some(Effect::Delay(TwoDigits::new(30).unwrap())),
     ];
-    state.patterns[0].tracks = effects
+    state.test_patterns_mut()[0].tracks = effects
       .into_iter()
       .map(|effect| Track {
         notes: vec![Some(Slot::Note(test_note(effect)))],
@@ -1464,9 +1464,9 @@ mod tests {
   #[test]
   fn effect_only_tempo_changes_timing_without_scheduling_midi_notes() {
     let mut state = minimal_song();
-    state.patterns[0].num_rows = std::num::NonZero::new(2).unwrap();
+    state.test_patterns_mut()[0].num_rows = std::num::NonZero::new(2).unwrap();
     // The last tempo in track order wins (120 BPM, or 125 ms per row).
-    state.patterns[0].tracks = vec![
+    state.test_patterns_mut()[0].tracks = vec![
       Track {
         notes: vec![Some(Slot::OnlyEffect(Effect::SetTempo(
           TwoDigits::new(0).unwrap(),
@@ -1513,7 +1513,7 @@ mod tests {
   #[test]
   fn timeline_schedules_delays_in_single_percent_increments() {
     let mut state = minimal_song();
-    state.patterns[0].tracks = [
+    state.test_patterns_mut()[0].tracks = [
       delay_effect(-99),
       delay_effect(-1),
       Effect::Advance(TwoDigits::new(0).unwrap()),
@@ -1551,9 +1551,9 @@ mod tests {
   #[test]
   fn timeline_schedules_each_occurrence_and_sorts_notes_across_rows() {
     let mut state = minimal_song();
-    state.patterns[0].num_rows = std::num::NonZero::new(3).unwrap();
-    state.patterns[0].rows_per_beat = NonZeroU8::new(16).unwrap();
-    state.patterns[0].tracks.push(Track {
+    state.test_patterns_mut()[0].num_rows = std::num::NonZero::new(3).unwrap();
+    state.test_patterns_mut()[0].rows_per_beat = NonZeroU8::new(16).unwrap();
+    state.test_patterns_mut()[0].tracks.push(Track {
       notes: vec![
         Some(Slot::Note(test_note(None))),
         None,
@@ -1561,21 +1561,21 @@ mod tests {
       ],
     });
 
-    let mut long_pattern = state.patterns[0].clone();
+    let mut long_pattern = state.patterns()[0].clone();
     long_pattern.title = "Long".to_owned();
     long_pattern.num_rows = std::num::NonZero::new(1).unwrap();
     long_pattern.rows_per_beat = NonZeroU8::new(1).unwrap();
     long_pattern.tracks[0].notes = vec![Some(Slot::Note(test_note(Some(Effect::Advance(
       TwoDigits::new(90).unwrap(),
     )))))];
-    state.patterns.push(long_pattern);
-    state.sequence.titles.push("Long".to_owned());
-    state.sequence.titles.push("Pattern".to_owned());
+    state.test_patterns_mut().push(long_pattern);
+    state.test_sequence_mut().titles.push("Long".to_owned());
+    state.test_sequence_mut().titles.push("Pattern".to_owned());
     state
-      .sequence
+      .test_sequence_mut()
       .titles
       .push("Missing pool pattern".to_owned());
-    state.sequence.end_of_song = 2;
+    state.test_sequence_mut().end_of_song = 2;
 
     let timeline = Timeline::from_song(&state).unwrap();
     assert_eq!(
@@ -1647,7 +1647,7 @@ mod tests {
   #[test]
   fn fails_to_start_when_a_song_pattern_is_missing() {
     let mut state: AppState = serde_json::from_str(include_str!("../tests/test.json")).unwrap();
-    state.sequence.titles[1] = "Missing pattern".to_owned();
+    state.test_sequence_mut().titles[1] = "Missing pattern".to_owned();
     let mut player_state = PlayerState {
       sequence_index: 1,
       row_index: 7,
@@ -1664,20 +1664,20 @@ mod tests {
   #[test]
   fn player_starts_at_editor_position_or_song_start_from_pool() {
     let mut state = minimal_song();
-    state.patterns[0].num_rows = std::num::NonZero::new(2).unwrap();
-    state.patterns[0].tracks.push(Track {
+    state.test_patterns_mut()[0].num_rows = std::num::NonZero::new(2).unwrap();
+    state.test_patterns_mut()[0].tracks.push(Track {
       notes: vec![
         Some(pitched_note(0, 1, None)),
         Some(pitched_note(1, 1, None)),
       ],
     });
-    let mut last_pattern = state.patterns[0].clone();
+    let mut last_pattern = state.patterns()[0].clone();
     last_pattern.title = "Last".to_owned();
     last_pattern.tracks[0].notes[1] = Some(pitched_note(4, 2, None));
-    state.patterns.push(last_pattern);
-    state.sequence.titles.push("Last".to_owned());
-    state.sequence.titles.push("Pattern".to_owned());
-    state.sequence.end_of_song = 1;
+    state.test_patterns_mut().push(last_pattern);
+    state.test_sequence_mut().titles.push("Last".to_owned());
+    state.test_sequence_mut().titles.push("Pattern".to_owned());
+    state.test_sequence_mut().end_of_song = 1;
     state.focus.row_index = 1;
 
     // The second row of each song pattern and the first row have distinct notes.
@@ -1686,7 +1686,7 @@ mod tests {
     for (focus_index, expected_position, instrument, pitch) in
       [(0, (0, 1), 1, 37), (1, (1, 1), 2, 40), (2, (0, 0), 1, 36)]
     {
-      state.sequence.focus_index = focus_index;
+      state.test_sequence_mut().focus_index = focus_index;
       let mut midi = RecordingMidiSink(Vec::new());
       let now = Instant::now();
       player.start(&state, &mut midi, now).unwrap();
@@ -1713,8 +1713,8 @@ mod tests {
   #[test]
   fn starting_an_active_player_preserves_position_and_schedule() {
     let mut state = minimal_song();
-    state.patterns[0].num_rows = std::num::NonZero::new(2).unwrap();
-    state.patterns[0].tracks.push(Track {
+    state.test_patterns_mut()[0].num_rows = std::num::NonZero::new(2).unwrap();
+    state.test_patterns_mut()[0].tracks.push(Track {
       notes: vec![Some(pitched_note(0, 1, Some(90)))],
     });
     let now = Instant::now();
@@ -1760,7 +1760,7 @@ mod tests {
   #[test]
   fn minimal_one_track_one_note_song_plays_loops_and_stops() {
     let mut state = minimal_song();
-    state.patterns[0].tracks.push(Track {
+    state.test_patterns_mut()[0].tracks.push(Track {
       notes: vec![Some(Slot::Note(Note {
         octave: Octave(3),
         semitone: Semitone(4),
@@ -1841,7 +1841,7 @@ mod tests {
     stop.semitone = Semitone(4);
     stop.velocity = Velocity(0);
     // The first stop changes instruments; the second reuses the selected program.
-    state.patterns[0].tracks = vec![
+    state.test_patterns_mut()[0].tracks = vec![
       Track {
         notes: vec![Some(pitched_note(0, 1, None))],
       },
@@ -1928,7 +1928,7 @@ mod tests {
   #[test]
   fn tempo_effect_boundaries_set_bpm_from_100_to_199() {
     let mut state = minimal_song();
-    state.patterns[0].tracks.push(Track {
+    state.test_patterns_mut()[0].tracks.push(Track {
       notes: vec![Some(Slot::Note(test_note(None)))],
     });
 
@@ -1939,7 +1939,7 @@ mod tests {
         timeline.rows[0][0].duration,
         row_duration(
           NonZeroU8::new(bpm).unwrap(),
-          state.patterns[0].rows_per_beat
+          state.patterns()[0].rows_per_beat
         )
       );
     }
@@ -1948,7 +1948,7 @@ mod tests {
   #[test]
   fn edited_tempo_is_used_for_row_timing_and_survives_serialization() {
     let mut state = crate::state::test_state();
-    state.initial_bpm = NonZeroU8::new(80).unwrap();
+    *state.test_initial_bpm_mut() = NonZeroU8::new(80).unwrap();
     state.set_focused_note_effect(Some(Effect::SetTempo(TwoDigits::new(0).unwrap())));
     let now = Instant::now();
     state.set_focused_note_effect_digit(2, now);
@@ -1970,7 +1970,7 @@ mod tests {
       timeline.rows[0][0].duration,
       row_duration(
         NonZeroU8::new(121).unwrap(),
-        state.patterns[0].rows_per_beat
+        state.patterns()[0].rows_per_beat
       )
     );
   }
@@ -2010,7 +2010,7 @@ mod tests {
   #[test]
   fn loops_after_the_last_song_pattern() {
     let mut state: AppState = serde_json::from_str(include_str!("../tests/test.json")).unwrap();
-    state.sequence.end_of_song = 0;
+    state.test_sequence_mut().end_of_song = 0;
     let mut player_state = PlayerState {
       row_index: 7,
       ..Default::default()

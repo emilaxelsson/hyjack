@@ -27,16 +27,37 @@ use crate::utils::{TwoDigits, nonzero_len};
 pub(crate) const DELETE_LAST_SONG_PATTERN_ERROR: &str =
   "Deleting this pattern would make the song empty.";
 
+/// An editable song and its session state.
+///
+/// Document fields are private and their accessors return shared references. Edits
+/// are applied through commands and transactions; loading establishes a snapshot,
+/// and save normalization may compact empty storage without an event.
+///
+/// For example, callers cannot mutate the sequence or patterns directly:
+///
+/// ```compile_fail
+/// # use hyjack::state::AppState;
+/// fn bypass_sequence(state: &mut AppState) {
+///   state.sequence().loop_region = Some((0, 0));
+/// }
+/// ```
+///
+/// ```compile_fail
+/// # use hyjack::state::AppState;
+/// fn bypass_pattern(state: &mut AppState) {
+///   state.patterns()[0].title = "Changed".to_owned();
+/// }
+/// ```
 #[derive(Clone, Serialize, Deserialize)]
 pub struct AppState {
-  pub hyjack_version: String,
+  hyjack_version: String,
   song_title: String,
-  pub initial_bpm: NonZeroU8,
-  pub pattern_defaults: PatternDefaults,
-  pub track_titles: NonEmpty<String>,
-  pub patterns: NonEmpty<Pattern>,
-  pub sequence: Sequence,
-  pub instruments: Instruments,
+  initial_bpm: NonZeroU8,
+  pattern_defaults: PatternDefaults,
+  track_titles: NonEmpty<String>,
+  patterns: NonEmpty<Pattern>,
+  sequence: Sequence,
+  instruments: Instruments,
   pub focus: Focus,
   #[serde(skip, default)]
   pub editor_settings: EditorSettings,
@@ -143,7 +164,7 @@ impl AppState {
     self.execute(Command::NormalizeVelocities)
   }
 
-  pub fn prune_empty_tracks(&mut self) {
+  fn prune_empty_tracks(&mut self) {
     for pattern in self.patterns.iter_mut() {
       while pattern
         .tracks
@@ -155,7 +176,7 @@ impl AppState {
     }
   }
 
-  pub fn prune_empty_notes(&mut self) {
+  fn prune_empty_notes(&mut self) {
     for pattern in self.patterns.iter_mut() {
       for track in &mut pattern.tracks {
         while track.notes.last().is_some_and(Option::is_none) {
@@ -172,6 +193,95 @@ impl AppState {
 
   pub fn song_title(&self) -> &str {
     &self.song_title
+  }
+
+  pub fn hyjack_version(&self) -> &str {
+    &self.hyjack_version
+  }
+
+  pub fn initial_bpm(&self) -> NonZeroU8 {
+    self.initial_bpm
+  }
+
+  pub fn pattern_defaults(&self) -> &PatternDefaults {
+    &self.pattern_defaults
+  }
+
+  pub fn track_titles(&self) -> &NonEmpty<String> {
+    &self.track_titles
+  }
+
+  pub fn patterns(&self) -> &NonEmpty<Pattern> {
+    &self.patterns
+  }
+
+  pub fn sequence(&self) -> &Sequence {
+    &self.sequence
+  }
+
+  pub fn instruments(&self) -> &Instruments {
+    &self.instruments
+  }
+
+  /// Change only the serialized session focus, without editing the sequence.
+  pub fn sequence_focus_mut(&mut self) -> &mut usize {
+    &mut self.sequence.focus_index
+  }
+
+  pub fn to_previous_sequence_title(&mut self) {
+    self.sequence.to_previous_title();
+  }
+
+  pub fn to_next_sequence_title(&mut self) {
+    self.sequence.to_next_title();
+  }
+
+  pub fn to_previous_sequence_page(&mut self, page_size: usize) {
+    self.sequence.to_previous_page(page_size);
+  }
+
+  pub fn to_next_sequence_page(&mut self, page_size: usize) {
+    self.sequence.to_next_page(page_size);
+  }
+
+  pub fn to_first_sequence_title(&mut self) {
+    self.sequence.to_first_title();
+  }
+
+  pub fn to_last_sequence_title(&mut self) {
+    self.sequence.to_last_title();
+  }
+
+// Test fixtures can bypass the edit boundary to set up document state.
+
+  #[cfg(test)]
+  pub(crate) fn test_patterns_mut(&mut self) -> &mut NonEmpty<Pattern> {
+    &mut self.patterns
+  }
+
+  #[cfg(test)]
+  pub(crate) fn test_sequence_mut(&mut self) -> &mut Sequence {
+    &mut self.sequence
+  }
+
+  #[cfg(test)]
+  pub(crate) fn test_track_titles_mut(&mut self) -> &mut NonEmpty<String> {
+    &mut self.track_titles
+  }
+
+  #[cfg(test)]
+  pub(crate) fn test_pattern_defaults_mut(&mut self) -> &mut PatternDefaults {
+    &mut self.pattern_defaults
+  }
+
+  #[cfg(test)]
+  pub(crate) fn test_instruments_mut(&mut self) -> &mut Instruments {
+    &mut self.instruments
+  }
+
+  #[cfg(test)]
+  pub(crate) fn test_initial_bpm_mut(&mut self) -> &mut NonZeroU8 {
+    &mut self.initial_bpm
   }
 
   /// Prepare and apply an edit, returning its transaction when it changed the document.
