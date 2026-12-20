@@ -50,7 +50,7 @@ pub struct InstrumentMetadata {
   pub velocity_boundaries: Vec<f64>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub enum Instruments {
   /// Instruments ordered according to their index. The same index is used both in the
   /// Hyjack editor and in the MIDI program mapping.

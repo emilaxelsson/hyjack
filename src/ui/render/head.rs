@@ -17,7 +17,7 @@ pub fn draw_head(frame: &mut Frame, state: &AppState, player: &Player, area: Rec
     (time.as_secs() / 60) % 60,
     time.as_secs() % 60,
     time.subsec_millis(),
-    state.song_title,
+    state.song_title(),
     state
       .sequence
       .titles

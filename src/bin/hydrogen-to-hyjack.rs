@@ -177,7 +177,7 @@ mod tests {
   #[test]
   fn preserves_metadata_and_converts_example() {
     let state = convert(include_str!("../../examples/GMRockKit_template.h2song")).unwrap();
-    assert_eq!(state.song_title, "Untitled Song");
+    assert_eq!(state.song_title(), "Untitled Song");
     assert_eq!(state.initial_bpm.get(), 120);
     let Instruments::DirectMapped(instruments) = state.instruments;
     assert_eq!(instruments.len(), 18);
@@ -241,7 +241,7 @@ mod tests {
         <instrument><name>C</name><applyVelocity>true</applyVelocity><instrumentComponent/></instrument>
       </instrumentList></song>"#;
     let state = convert(xml).unwrap();
-    assert_eq!(state.song_title, "Test & Song");
+    assert_eq!(state.song_title(), "Test & Song");
     assert_eq!(state.initial_bpm.get(), 121);
     let instruments = parse_instruments(xml);
     assert_eq!(

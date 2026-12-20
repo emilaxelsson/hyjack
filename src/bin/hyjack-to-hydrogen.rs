@@ -353,7 +353,7 @@ fn convert(song: &AppState, template: &str) -> Result<String> {
   let replacements = [
     (
       "name",
-      format!("<name>{}</name>", xml_text(&song.song_title)?),
+      format!("<name>{}</name>", xml_text(song.song_title())?),
     ),
     ("bpm", format!("<bpm>{}</bpm>", song.initial_bpm)),
     ("patternList", patterns),

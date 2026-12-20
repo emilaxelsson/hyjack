@@ -1,3 +1,4 @@
+pub mod edit;
 pub mod editor_settings;
 pub mod instruments;
 pub mod name;
@@ -12,6 +13,7 @@ use anyhow::Result;
 use nonempty::NonEmpty;
 use serde::{Deserialize, Serialize};
 
+use crate::state::edit::{Command, Transaction};
 use crate::state::editor_settings::EditorSettings;
 use crate::state::instruments::{InstrumentIndex, Instruments};
 use crate::state::name::normalize_and_validate_name;
@@ -25,10 +27,10 @@ use crate::utils::{Adjustable, NonEmptyExt, TwoDigits, fresh_name, nonzero_len};
 pub(crate) const DELETE_LAST_SONG_PATTERN_ERROR: &str =
   "Deleting this pattern would make the song empty.";
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct AppState {
   pub hyjack_version: String,
-  pub song_title: String,
+  song_title: String,
   pub initial_bpm: NonZeroU8,
   pub pattern_defaults: PatternDefaults,
   pub track_titles: NonEmpty<String>,
@@ -174,8 +176,28 @@ impl AppState {
   }
 
   pub fn rename_song(&mut self, new_title: String) -> Result<()> {
-    let normalized = normalize_and_validate_name("Song title", &new_title)?;
-    self.song_title = normalized;
+    self.execute(Command::RenameSong { title: new_title })?;
+    Ok(())
+  }
+
+  pub fn song_title(&self) -> &str {
+    &self.song_title
+  }
+
+  /// Prepare and apply an edit, returning its transaction when it changed the document.
+  pub fn execute(&mut self, command: Command) -> Result<Option<Transaction>> {
+    let transaction = command.prepare(self)?;
+    if let Some(transaction) = &transaction {
+      self.apply_transaction(transaction)?;
+    }
+    Ok(transaction)
+  }
+
+  /// Apply a prepared transaction atomically, rejecting changes based on stale state.
+  pub fn apply_transaction(&mut self, transaction: &Transaction) -> Result<()> {
+    let mut staged = self.clone();
+    transaction.apply_to(&mut staged)?;
+    *self = staged;
     Ok(())
   }
 

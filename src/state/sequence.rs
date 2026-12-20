@@ -6,9 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::utils::NonEmptyExt;
 
-#[derive(Debug, PartialEq)]
-#[cfg_attr(test, derive(Clone))]
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Sequence {
   pub titles: NonEmpty<String>,
   pub focus_index: usize,

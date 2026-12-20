@@ -920,7 +920,9 @@ mod tests {
   /// Saving in player mode should persist the song without stopping or rescheduling playback.
   fn ctrl_s_saves_while_playing() {
     let mut state = navigation_song();
-    state.song_title = "Saved during playback".to_owned();
+    state
+      .rename_song("Saved during playback".to_owned())
+      .unwrap();
     let mut player = Player::default();
     let mut midi = SilentMidiSink;
     player.start(&state, &mut midi, Instant::now()).unwrap();
@@ -950,7 +952,7 @@ mod tests {
     assert!(!result.quit);
     assert!(result.new_mode.is_none());
     assert!(result.banner.unwrap().text.starts_with("Saved "));
-    assert_eq!(loaded.song_title, "Saved during playback");
+    assert_eq!(loaded.song_title(), "Saved during playback");
     assert_eq!(player.next_deadline(), deadline);
   }
 
