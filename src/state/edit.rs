@@ -4,8 +4,37 @@ use nonempty::NonEmpty;
 use super::AppState;
 use super::instruments::InstrumentIndex;
 use super::name::normalize_and_validate_name;
-use super::pattern::{Effect, Note, Octave, Semitone, Slot, Track, TrackColumn, Velocity};
-use crate::utils::{Adjustable, TwoDigits};
+use super::pattern::{Effect, Note, Octave, Pattern, Semitone, Slot, Track, TrackColumn, Velocity};
+use super::sequence::Sequence;
+use crate::utils::{Adjustable, NonEmptyExt, TwoDigits, fresh_name};
+
+#[derive(Clone, Copy, Debug)]
+pub enum SequenceEdit {
+  MoveUp,
+  MoveDown,
+  Duplicate,
+  Remove,
+  ExtendLoop,
+  ClearLoop,
+}
+
+/// Persisted sequence data, excluding the editor's focus.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SequenceDocument {
+  pub titles: NonEmpty<String>,
+  pub end_of_song: usize,
+  pub loop_region: Option<(usize, usize)>,
+}
+
+impl From<&Sequence> for SequenceDocument {
+  fn from(sequence: &Sequence) -> Self {
+    Self {
+      titles: sequence.titles.clone(),
+      end_of_song: sequence.end_of_song,
+      loop_region: sequence.loop_region,
+    }
+  }
+}
 
 /// A slot's location in the pattern list, independent of editor focus.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,6 +70,11 @@ pub enum SlotEdit {
 pub enum Command {
   RenameSong { title: String },
   EditSlot { target: SlotTarget, edit: SlotEdit },
+  EditSequence { index: usize, edit: SequenceEdit },
+  InsertPattern { sequence_index: usize },
+  DuplicatePattern { sequence_index: usize },
+  DeletePattern { sequence_index: usize },
+  RenamePattern { pattern_index: usize, title: String },
 }
 
 /// A concrete document change, independent of editor focus and external effects.
@@ -55,6 +89,15 @@ pub enum Event {
     pattern_title: String,
     before: Option<Slot>,
     after: Option<Slot>,
+  },
+  SequenceChanged {
+    before: SequenceDocument,
+    after: SequenceDocument,
+  },
+  PatternChanged {
+    index: usize,
+    before: Option<Pattern>,
+    after: Option<Pattern>,
   },
 }
 
@@ -108,8 +151,234 @@ impl Command {
           }),
         }))
       }
+      Self::EditSequence { index, edit } => {
+        let sequence = edit_sequence(&state.sequence, index, edit)?;
+        Ok(sequence_event(&state.sequence, &sequence).map(single_event))
+      }
+      Self::RenamePattern {
+        pattern_index,
+        title,
+      } => prepare_pattern_rename(state, pattern_index, &title),
+      Self::InsertPattern { sequence_index } | Self::DuplicatePattern { sequence_index } => {
+        prepare_pattern_insertion(
+          state,
+          sequence_index,
+          matches!(self, Self::DuplicatePattern { .. }),
+        )
+      }
+      Self::DeletePattern { sequence_index } => prepare_pattern_deletion(state, sequence_index),
     }
   }
+}
+
+fn pattern_title_available(state: &AppState, title: &str, except: Option<usize>) -> bool {
+  !state
+    .patterns
+    .iter()
+    .enumerate()
+    .any(|(index, pattern)| Some(index) != except && pattern.title == title)
+}
+
+fn prepare_pattern_rename(
+  state: &AppState,
+  pattern_index: usize,
+  title: &str,
+) -> Result<Option<Transaction>> {
+  let pattern = state
+    .patterns
+    .get(pattern_index)
+    .ok_or_else(|| anyhow::anyhow!("Pattern index is out of bounds"))?;
+  let title = normalize_and_validate_name("Pattern title", title)?;
+  ensure!(
+    pattern_title_available(state, &title, Some(pattern_index)),
+    "Pattern title already exists"
+  );
+  if pattern.title == title {
+    return Ok(None);
+  }
+  let mut after = pattern.clone();
+  after.title = title.clone();
+  let mut sequence = state.sequence.clone();
+  for reference in sequence.titles.iter_mut() {
+    if *reference == pattern.title {
+      reference.clone_from(&title);
+    }
+  }
+  let mut events = vec![Event::PatternChanged {
+    index: pattern_index,
+    before: Some(pattern.clone()),
+    after: Some(after),
+  }];
+  events.extend(sequence_event(&state.sequence, &sequence));
+  Ok(Some(transaction(events)))
+}
+
+fn prepare_pattern_insertion(
+  state: &AppState,
+  sequence_index: usize,
+  duplicate: bool,
+) -> Result<Option<Transaction>> {
+  ensure!(
+    sequence_index < state.sequence.titles.len(),
+    "Sequence index is out of bounds"
+  );
+  let pattern = if duplicate {
+    let title = &state.sequence.titles[sequence_index];
+    let mut pattern = state
+      .patterns
+      .iter()
+      .find(|pattern| pattern.title == *title)
+      .ok_or_else(|| anyhow::anyhow!("Pattern not found: {title}"))?
+      .clone();
+    pattern.title = fresh_name(
+      &pattern.title,
+      state.patterns.iter().map(|p| p.title.as_str()),
+    );
+    pattern
+  } else {
+    let title = (0..)
+      .map(|number| match number {
+        0 => "New pattern".to_owned(),
+        number => format!("New pattern {number}"),
+      })
+      .find(|title| pattern_title_available(state, title, None))
+      .unwrap();
+    state.pattern_defaults.make_pattern(title)
+  };
+  let mut sequence = state.sequence.clone();
+  sequence.focus_index = sequence_index;
+  sequence.insert_title_at_focus(pattern.title.clone());
+  // Inserting after the last song entry must keep the new pattern in the song.
+  if sequence_index == state.sequence.end_of_song {
+    sequence.end_of_song += 1;
+  }
+  Ok(Some(pattern_sequence_transaction(
+    state,
+    &sequence,
+    Event::PatternChanged {
+      index: state.patterns.len(),
+      before: None,
+      after: Some(pattern),
+    },
+  )))
+}
+
+fn prepare_pattern_deletion(
+  state: &AppState,
+  sequence_index: usize,
+) -> Result<Option<Transaction>> {
+  let title = state
+    .sequence
+    .titles
+    .get(sequence_index)
+    .ok_or_else(|| anyhow::anyhow!("Sequence index is out of bounds"))?;
+  ensure!(
+    state
+      .sequence
+      .titles
+      .iter()
+      .take(state.sequence.end_of_song + 1)
+      .any(|other| other != title),
+    super::DELETE_LAST_SONG_PATTERN_ERROR
+  );
+  let pattern_index = state
+    .patterns
+    .iter()
+    .position(|pattern| pattern.title == *title)
+    .ok_or_else(|| anyhow::anyhow!("Pattern not found: {title}"))?;
+  let mut sequence = state.sequence.clone();
+  let remaining_song = sequence
+    .titles
+    .iter()
+    .take(sequence.end_of_song + 1)
+    .filter(|other| *other != title)
+    .count();
+  for index in (0..sequence.titles.len()).rev() {
+    if sequence.titles[index] == *title {
+      sequence
+        .titles
+        .remove(index)
+        .expect("deletion must leave a song title");
+    }
+  }
+  sequence.end_of_song = remaining_song - 1;
+  // Removing references may invalidate either endpoint.
+  sequence.loop_region = None;
+  Ok(Some(pattern_sequence_transaction(
+    state,
+    &sequence,
+    Event::PatternChanged {
+      index: pattern_index,
+      before: Some(state.patterns[pattern_index].clone()),
+      after: None,
+    },
+  )))
+}
+
+fn pattern_sequence_transaction(
+  state: &AppState,
+  sequence: &Sequence,
+  pattern: Event,
+) -> Transaction {
+  transaction(vec![
+    pattern,
+    sequence_event(&state.sequence, sequence).expect("pattern edit must change the sequence"),
+  ])
+}
+
+fn single_event(event: Event) -> Transaction {
+  Transaction {
+    events: NonEmpty::new(event),
+  }
+}
+
+fn transaction(events: Vec<Event>) -> Transaction {
+  Transaction {
+    events: NonEmpty::from_vec(events).expect("transaction must not be empty"),
+  }
+}
+
+fn sequence_event(before: &Sequence, after: &Sequence) -> Option<Event> {
+  let before = SequenceDocument::from(before);
+  let after = SequenceDocument::from(after);
+  (before != after).then_some(Event::SequenceChanged { before, after })
+}
+
+pub(super) fn edit_sequence(
+  sequence: &Sequence,
+  index: usize,
+  edit: SequenceEdit,
+) -> Result<Sequence> {
+  ensure!(
+    index < sequence.titles.len(),
+    "Sequence index is out of bounds"
+  );
+  let mut sequence = sequence.clone();
+  sequence.focus_index = index;
+  let error = match edit {
+    SequenceEdit::MoveUp => {
+      sequence.move_title_up();
+      None
+    }
+    SequenceEdit::MoveDown => sequence.move_title_down(),
+    SequenceEdit::Duplicate => {
+      sequence.duplicate_focused_title();
+      None
+    }
+    SequenceEdit::Remove => sequence.soft_remove_focused_title(),
+    SequenceEdit::ExtendLoop => {
+      sequence.extend_loop_region();
+      None
+    }
+    SequenceEdit::ClearLoop => {
+      sequence.clear_loop_region();
+      None
+    }
+  };
+  if let Some(error) = error {
+    anyhow::bail!(error);
+  }
+  Ok(sequence)
 }
 
 impl SlotEdit {
@@ -279,6 +548,52 @@ impl Transaction {
             pattern.remove_note(target.row_index, target.track_index);
           }
         }
+        Event::SequenceChanged { before, after } => {
+          ensure!(
+            SequenceDocument::from(&state.sequence) == *before,
+            "Sequence has changed since the edit was prepared"
+          );
+          state.sequence.titles.clone_from(&after.titles);
+          state.sequence.end_of_song = after.end_of_song;
+          state.sequence.loop_region = after.loop_region;
+        }
+        Event::PatternChanged {
+          index,
+          before,
+          after,
+        } => match (before, after) {
+          (None, Some(pattern)) => {
+            ensure!(
+              *index <= state.patterns.len(),
+              "Pattern index is out of bounds"
+            );
+            ensure!(
+              pattern_title_available(state, &pattern.title, None),
+              "Pattern title already exists"
+            );
+            state.patterns.insert(*index, pattern.clone());
+          }
+          (Some(before), after) => {
+            ensure!(
+              state.patterns.get(*index) == Some(before),
+              "Pattern has changed since the edit was prepared"
+            );
+            if let Some(after) = after {
+              ensure!(
+                pattern_title_available(state, &after.title, Some(*index)),
+                "Pattern title already exists"
+              );
+              state.patterns[*index] = after.clone();
+            } else {
+              ensure!(state.patterns.len() > 1, "Cannot remove the last pattern");
+              state
+                .patterns
+                .remove(*index)
+                .expect("pattern count was checked");
+            }
+          }
+          (None, None) => anyhow::bail!("Pattern event contains no change"),
+        },
       }
     }
     Ok(())
@@ -554,5 +869,218 @@ mod tests {
         .semitone,
       Semitone(1)
     );
+  }
+
+  #[test]
+  fn pattern_and_sequence_commands_replay_without_changing_focus() {
+    let mut state = test_state();
+    let snapshot = serde_json::to_string(&state).unwrap();
+    // Include repeated references and both compound and single-event edits in one replay.
+    let commands = [
+      Command::InsertPattern { sequence_index: 0 },
+      Command::EditSequence {
+        index: 0,
+        edit: SequenceEdit::Duplicate,
+      },
+      Command::EditSequence {
+        index: 1,
+        edit: SequenceEdit::MoveDown,
+      },
+      Command::DuplicatePattern { sequence_index: 1 },
+      Command::RenamePattern {
+        pattern_index: 0,
+        title: "Renamed".to_owned(),
+      },
+      Command::EditSequence {
+        index: 1,
+        edit: SequenceEdit::ExtendLoop,
+      },
+      Command::DeletePattern { sequence_index: 0 },
+      Command::EditSequence {
+        index: 0,
+        edit: SequenceEdit::MoveUp,
+      },
+      Command::EditSequence {
+        index: 0,
+        edit: SequenceEdit::Remove,
+      },
+    ];
+    let transactions: Vec<_> = commands
+      .into_iter()
+      .filter_map(|command| state.execute(command).unwrap())
+      .collect();
+    let mut replay: AppState = serde_json::from_str(&snapshot).unwrap();
+    // Neither sequence focus nor an unrelated pattern cursor may be replayed as document data.
+    replay.focus.row_index = 42;
+    for transaction in &transactions {
+      replay.apply_transaction(transaction).unwrap();
+      assert_eq!(replay.sequence.focus_index, 0);
+      assert_eq!(replay.focus.row_index, 42);
+    }
+    assert_eq!(replay.patterns, state.patterns);
+    assert_eq!(
+      SequenceDocument::from(&replay.sequence),
+      SequenceDocument::from(&state.sequence)
+    );
+    assert_eq!(replay.sequence.loop_region, None);
+  }
+
+  #[test]
+  fn pattern_rename_is_atomic_when_sequence_has_changed() {
+    let mut state = test_state();
+    state.sequence.titles.push("Pattern".to_owned());
+    state.sequence.end_of_song = 1;
+    let transaction = Command::RenamePattern {
+      pattern_index: 0,
+      title: "Renamed".to_owned(),
+    }
+    .prepare(&state)
+    .unwrap()
+    .unwrap();
+    state.sequence.titles.push("Pattern".to_owned());
+    assert!(state.apply_transaction(&transaction).is_err());
+    assert_eq!(state.patterns[0].title, "Pattern");
+    assert!(state.sequence.titles.iter().all(|title| title == "Pattern"));
+  }
+
+  #[test]
+  fn rename_updates_all_references_and_rejects_duplicate_titles() {
+    let mut state = test_state();
+    state.insert_new_pattern();
+    state.sequence.titles.push("Pattern".to_owned());
+    state.sequence.end_of_song = 2;
+    let snapshot = serde_json::to_string(&state).unwrap();
+    let transaction = state
+      .execute(Command::RenamePattern {
+        pattern_index: 0,
+        title: "  Renamed  ".to_owned(),
+      })
+      .unwrap()
+      .unwrap();
+    assert_eq!(
+      state
+        .sequence
+        .titles
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>(),
+      vec!["Renamed", "New pattern", "Renamed"]
+    );
+    assert!(
+      state
+        .execute(Command::RenamePattern {
+          pattern_index: 0,
+          title: "New pattern".to_owned(),
+        })
+        .is_err()
+    );
+    let mut replay: AppState = serde_json::from_str(&snapshot).unwrap();
+    replay.apply_transaction(&transaction).unwrap();
+    assert_eq!(replay.patterns, state.patterns);
+    assert_eq!(replay.sequence.titles, state.sequence.titles);
+  }
+
+  #[test]
+  fn loop_edits_replay_and_clear_on_pattern_deletion() {
+    let mut state = test_state();
+    state.insert_new_pattern();
+    let snapshot = serde_json::to_string(&state).unwrap();
+    let start = state
+      .execute(Command::EditSequence {
+        index: 0,
+        edit: SequenceEdit::ExtendLoop,
+      })
+      .unwrap()
+      .unwrap();
+    let extend = state
+      .execute(Command::EditSequence {
+        index: 0,
+        edit: SequenceEdit::ExtendLoop,
+      })
+      .unwrap()
+      .unwrap();
+    assert_eq!(state.sequence.loop_region, Some((0, 1)));
+    let delete = state
+      .execute(Command::DeletePattern { sequence_index: 1 })
+      .unwrap()
+      .unwrap();
+    assert_eq!(state.sequence.loop_region, None);
+    let mut replay: AppState = serde_json::from_str(&snapshot).unwrap();
+    for transaction in [start, extend, delete] {
+      replay.apply_transaction(&transaction).unwrap();
+    }
+    assert_eq!(
+      SequenceDocument::from(&replay.sequence),
+      SequenceDocument::from(&state.sequence)
+    );
+    assert_eq!(replay.patterns, state.patterns);
+    assert!(
+      state
+        .execute(Command::EditSequence {
+          index: 0,
+          edit: SequenceEdit::ClearLoop
+        })
+        .unwrap()
+        .is_none()
+    );
+  }
+
+  #[test]
+  fn sequence_and_pattern_commands_reject_invalid_edits_and_ignore_noops() {
+    let mut state = test_state();
+    let snapshot = serde_json::to_value(&state).unwrap();
+    for command in [
+      Command::EditSequence {
+        index: 1,
+        edit: SequenceEdit::Duplicate,
+      },
+      Command::EditSequence {
+        index: 0,
+        edit: SequenceEdit::MoveDown,
+      },
+      Command::EditSequence {
+        index: 0,
+        edit: SequenceEdit::Remove,
+      },
+      Command::DeletePattern { sequence_index: 0 },
+      Command::RenamePattern {
+        pattern_index: 0,
+        title: "invalid@title".to_owned(),
+      },
+      Command::DuplicatePattern { sequence_index: 1 },
+    ] {
+      assert!(state.execute(command).is_err());
+    }
+    for command in [
+      Command::EditSequence {
+        index: 0,
+        edit: SequenceEdit::MoveUp,
+      },
+      Command::EditSequence {
+        index: 0,
+        edit: SequenceEdit::ClearLoop,
+      },
+      Command::RenamePattern {
+        pattern_index: 0,
+        title: " Pattern ".to_owned(),
+      },
+    ] {
+      assert!(state.execute(command).unwrap().is_none());
+    }
+    assert_eq!(serde_json::to_value(&state).unwrap(), snapshot);
+  }
+
+  #[test]
+  fn sequence_focus_moves_even_when_swapping_identical_titles_is_a_noop() {
+    let mut state = test_state();
+    state.sequence.titles.push("Pattern".to_owned());
+    state.sequence.end_of_song = 1;
+    assert!(
+      state
+        .edit_focused_sequence(SequenceEdit::MoveDown)
+        .unwrap()
+        .is_none()
+    );
+    assert_eq!(state.sequence.focus_index, 1);
   }
 }

@@ -168,7 +168,7 @@ impl Adjustable for Note {
   }
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Track {
   #[serde(serialize_with = "serialize_notes")]
   pub notes: Vec<Option<Slot>>,
@@ -186,7 +186,7 @@ where
   notes.serialize(serializer)
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pattern {
   pub title: String,
   pub tracks: Vec<Track>,

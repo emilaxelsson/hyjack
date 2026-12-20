@@ -11,6 +11,7 @@ use ratatui::style::Style;
 use tui_scrollview::ScrollViewState;
 
 use crate::player::{MidiSink, Player};
+use crate::state::edit::SequenceEdit;
 use crate::state::editor_settings::EditorSettingFocus;
 use crate::state::instruments::InstrumentIndex;
 use crate::state::pattern::{Effect, Semitone, TrackColumn};
@@ -134,7 +135,9 @@ fn handle_edit_sequence_event(
     KeyCode::Up => {
       handled = true;
       if key.modifiers == KeyModifiers::CONTROL {
-        state.sequence.move_title_up();
+        state
+          .edit_focused_sequence(SequenceEdit::MoveUp)
+          .expect("sequence focus must be valid");
       } else {
         state.sequence.to_previous_title();
       }
@@ -143,9 +146,9 @@ fn handle_edit_sequence_event(
     KeyCode::Down => {
       handled = true;
       if key.modifiers == KeyModifiers::CONTROL {
-        if let Some(reason) = state.sequence.move_title_down() {
+        if let Err(reason) = state.edit_focused_sequence(SequenceEdit::MoveDown) {
           banner = Some(Banner::with_timeout(
-            reason,
+            reason.to_string(),
             ERROR_BANNER_STYLE,
             SAVE_BANNER_TIMEOUT,
           ));
@@ -181,7 +184,9 @@ fn handle_edit_sequence_event(
     }
     KeyCode::Char('d') if key.modifiers == KeyModifiers::NONE => {
       handled = true;
-      state.sequence.duplicate_focused_title();
+      state
+        .edit_focused_sequence(SequenceEdit::Duplicate)
+        .expect("sequence focus must be valid");
       viewport_sync = ViewportSync::Sequence;
     }
     KeyCode::Char('d') if key.modifiers == KeyModifiers::CONTROL => {
@@ -200,12 +205,12 @@ fn handle_edit_sequence_event(
     }
     KeyCode::Delete => {
       handled = true;
-      let remove_error = state.sequence.soft_remove_focused_title();
+      let remove_error = state.edit_focused_sequence(SequenceEdit::Remove).err();
       viewport_sync = ViewportSync::Sequence;
 
       if let Some(reason) = remove_error {
         banner = Some(Banner::with_timeout(
-          reason,
+          reason.to_string(),
           ERROR_BANNER_STYLE,
           SAVE_BANNER_TIMEOUT,
         ));
@@ -326,7 +331,7 @@ fn handle_edit_pattern_event(
       handled = true;
     }
     KeyCode::F(3) => {
-      state.sequence.clear_loop_region();
+      state.edit_focused_sequence(SequenceEdit::ClearLoop)?;
       new_mode = Some(UIMode::EditSequence);
       handled = true;
     }
@@ -372,11 +377,11 @@ fn handle_edit_pattern_event(
       handled = true;
     }
     KeyCode::Char('l') if key.modifiers == KeyModifiers::CONTROL => {
-      state.sequence.extend_loop_region();
+      state.edit_focused_sequence(SequenceEdit::ExtendLoop)?;
       handled = true;
     }
     KeyCode::Char('l') if key.modifiers == (KeyModifiers::CONTROL | KeyModifiers::SHIFT) => {
-      state.sequence.clear_loop_region();
+      state.edit_focused_sequence(SequenceEdit::ClearLoop)?;
       handled = true;
     }
     KeyCode::Char(ch)

@@ -13,17 +13,16 @@ use anyhow::Result;
 use nonempty::NonEmpty;
 use serde::{Deserialize, Serialize};
 
-use crate::state::edit::{Command, SlotEdit, SlotTarget, Transaction};
+use crate::state::edit::{Command, SequenceEdit, SlotEdit, SlotTarget, Transaction};
 use crate::state::editor_settings::EditorSettings;
 use crate::state::instruments::{InstrumentIndex, Instruments};
-use crate::state::name::normalize_and_validate_name;
 use crate::state::pattern::{
   Effect, Focus, Note, Pattern, PatternBounds, PatternDefaults, Slot, TrackColumn, Velocity,
 };
 #[cfg(test)]
 use crate::state::pattern::{Octave, Semitone, Track};
 use crate::state::sequence::Sequence;
-use crate::utils::{NonEmptyExt, TwoDigits, fresh_name, nonzero_len};
+use crate::utils::{TwoDigits, nonzero_len};
 
 pub(crate) const DELETE_LAST_SONG_PATTERN_ERROR: &str =
   "Deleting this pattern would make the song empty.";
@@ -377,52 +376,31 @@ impl AppState {
   }
 
   pub fn rename_focused_pattern(&mut self, new_title: String) -> Result<()> {
-    let normalized = normalize_and_validate_name("Pattern title", &new_title)?;
-    let old_title = self.get_current_pattern().title.clone();
-    let current_index = self.get_current_pattern_index();
-
-    let pattern_title_exists = {
-      self
-        .patterns
-        .iter()
-        .enumerate()
-        .any(|(index, pattern)| index != current_index && pattern.title == normalized)
-    };
-
-    if pattern_title_exists {
-      anyhow::bail!("Pattern title already exists");
-    }
-
-    let pattern = self
-      .patterns
-      .get_mut(self.get_current_pattern_index())
-      .unwrap();
-    pattern.title = normalized.clone();
-
-    self.sequence.titles.iter_mut().for_each(|title| {
-      if *title == old_title {
-        *title = normalized.clone();
-      }
-    });
-
+    self.execute(Command::RenamePattern {
+      pattern_index: self.get_current_pattern_index(),
+      title: new_title,
+    })?;
     Ok(())
+  }
+
+  /// Apply a sequence edit and update editor focus separately from document events.
+  pub fn edit_focused_sequence(&mut self, edit: SequenceEdit) -> Result<Option<Transaction>> {
+    let index = self.sequence.focus_index;
+    // Focus can move even when identical titles make the document edit a no-op.
+    let focus_index = edit::edit_sequence(&self.sequence, index, edit)?.focus_index;
+    let transaction = self.execute(Command::EditSequence { index, edit })?;
+    self.sequence.focus_index = focus_index;
+    Ok(transaction)
   }
 
   /// Duplicate the focused pattern and insert its title below the current sequence entry.
   pub fn duplicate_focused_pattern(&mut self) {
-    let mut pattern = self.get_current_pattern().clone();
-    pattern.title = fresh_name(
-      &pattern.title,
-      self.patterns.iter().map(|existing| existing.title.as_str()),
-    );
-
-    let focused_last_song_title = self.sequence.focus_index == self.sequence.end_of_song;
-    self.sequence.insert_title_at_focus(pattern.title.clone());
-    if focused_last_song_title {
-      self.sequence.end_of_song += 1;
-    }
+    self
+      .execute(Command::DuplicatePattern {
+        sequence_index: self.sequence.focus_index,
+      })
+      .expect("focused pattern must exist");
     self.sequence.focus_index += 1;
-    self.patterns.push(pattern);
   }
 
   pub fn can_delete_focused_pattern(&self) -> bool {
@@ -437,70 +415,30 @@ impl AppState {
 
   /// Delete the focused pattern and all references, while keeping the song nonempty.
   pub fn delete_focused_pattern(&mut self) -> Result<()> {
-    anyhow::ensure!(
-      self.can_delete_focused_pattern(),
-      DELETE_LAST_SONG_PATTERN_ERROR
-    );
-
-    let pattern_index = self.get_current_pattern_index();
-    let title = self.patterns[pattern_index].title.clone();
-    // Translate the focus and song boundary before removing any references.
-    let remaining_before = |index| {
-      self
-        .sequence
-        .titles
-        .iter()
-        .take(index)
-        .filter(|existing| **existing != title)
-        .count()
-    };
-    let preceding_titles = remaining_before(self.sequence.focus_index);
-    let remaining_song_titles = remaining_before(self.sequence.end_of_song + 1);
-
-    for index in (0..self.sequence.titles.len()).rev() {
-      if self.sequence.titles[index] == title {
-        self
-          .sequence
-          .titles
-          .remove(index)
-          .expect("deletion must leave a song title");
-      }
-    }
-    self
-      .patterns
-      .remove(pattern_index)
-      .expect("deletion must leave a song pattern");
+    let title = &self.sequence.titles[self.sequence.focus_index];
+    let preceding_titles = self
+      .sequence
+      .titles
+      .iter()
+      .take(self.sequence.focus_index)
+      .filter(|existing| *existing != title)
+      .count();
+    self.execute(Command::DeletePattern {
+      sequence_index: self.sequence.focus_index,
+    })?;
     self.sequence.focus_index = preceding_titles.min(self.sequence.titles.len() - 1);
-    self.sequence.end_of_song = remaining_song_titles - 1;
-    // Deleted references can invalidate the saved loop endpoints.
-    self.sequence.clear_loop_region();
     self.refocus_pattern();
     Ok(())
   }
 
   /// Create a new pattern from the song defaults and insert it below the focused sequence entry.
   pub fn insert_new_pattern(&mut self) {
-    let existing_titles: Vec<_> = self
-      .patterns
-      .iter()
-      .map(|pattern| pattern.title.as_str())
-      .collect();
-    let title = (0..)
-      .map(|number| match number {
-        0 => "New pattern".to_owned(),
-        number => format!("New pattern {number}"),
+    self
+      .execute(Command::InsertPattern {
+        sequence_index: self.sequence.focus_index,
       })
-      .find(|title| !existing_titles.contains(&title.as_str()))
-      .unwrap();
-    let pattern = self.pattern_defaults.make_pattern(title.clone());
-
-    let focused_last_song_title = self.sequence.focus_index == self.sequence.end_of_song;
-    self.sequence.insert_title_at_focus(title);
-    if focused_last_song_title {
-      self.sequence.end_of_song += 1;
-    }
+      .expect("sequence focus must be valid");
     self.sequence.focus_index += 1;
-    self.patterns.push(pattern);
     self.refocus_pattern();
   }
 
