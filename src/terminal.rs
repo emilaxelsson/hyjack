@@ -24,6 +24,7 @@ fn prompt_confirmation(
   output: &mut impl Write,
   question: &str,
 ) -> Result<bool> {
+  writeln!(output, "⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯")?;
   write!(output, "{question} [y/N] ")?;
   output.flush()?;
   let mut answer = String::new();
@@ -34,6 +35,70 @@ fn prompt_confirmation(
     answer.trim().to_ascii_lowercase().as_str(),
     "y" | "yes"
   ))
+}
+
+fn validate_choices(choices: &[&str], start: usize, default: Option<usize>) -> Result<usize> {
+  let last_index = choices
+    .len()
+    .checked_sub(1)
+    .ok_or_else(|| anyhow::anyhow!("A choice prompt requires at least one choice"))?;
+  anyhow::ensure!(
+    default.is_none_or(|index| index < choices.len()),
+    "Invalid default choice"
+  );
+  start
+    .checked_add(last_index)
+    .ok_or_else(|| anyhow::anyhow!("Choice numbering overflows"))
+}
+
+/// Prompt in the normal terminal and return the selected zero-based choice index.
+///
+/// `start` controls the displayed numbering; `default`, if present, is a choice index.
+pub(crate) fn prompt_choice(
+  input: &mut impl BufRead,
+  output: &mut impl Write,
+  question: &str,
+  choices: &[&str],
+  start: usize,
+  default: Option<usize>,
+) -> Result<usize> {
+  let last = validate_choices(choices, start, default)?;
+  writeln!(output, "⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯")?;
+  writeln!(output, "{question}")?;
+  for (index, choice) in choices.iter().enumerate() {
+    let default_label = if Some(index) == default {
+      " [default]"
+    } else {
+      ""
+    };
+    writeln!(output, "  {}. {choice}{default_label}", start + index)?;
+  }
+
+  loop {
+    if let Some(default) = default {
+      write!(output, "Choice [{}]: ", start + default)?;
+    } else {
+      write!(output, "Choice: ")?;
+    }
+    output.flush()?;
+    let mut answer = String::new();
+    if input.read_line(&mut answer)? == 0 {
+      anyhow::bail!("Terminal input ended while awaiting a choice");
+    }
+    let answer = answer.trim();
+    if let (true, Some(default)) = (answer.is_empty(), default) {
+      return Ok(default);
+    }
+    if let Some(index) = answer
+      .parse::<usize>()
+      .ok()
+      .and_then(|number| number.checked_sub(start))
+      .filter(|&index| index < choices.len())
+    {
+      return Ok(index);
+    }
+    writeln!(output, "Enter a number from {start} to {last}.")?;
+  }
 }
 
 impl TerminalSession {
@@ -115,15 +180,49 @@ impl TerminalSession {
     keyboard_enhancement_supported: bool,
     question: &str,
   ) -> Result<bool> {
+    self.prompt(terminal, keyboard_enhancement_supported, || {
+      prompt_confirmation(&mut io::stdin().lock(), &mut io::stdout(), question)
+    })
+  }
+
+  /// Ask the user to select a numbered choice in the normal terminal.
+  pub fn get_user_choice(
+    &mut self,
+    terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
+    keyboard_enhancement_supported: bool,
+    question: &str,
+    choices: &[&str],
+    start: usize,
+    default: Option<usize>,
+  ) -> Result<usize> {
+    validate_choices(choices, start, default)?;
+    self.prompt(terminal, keyboard_enhancement_supported, || {
+      prompt_choice(
+        &mut io::stdin().lock(),
+        &mut io::stdout(),
+        question,
+        choices,
+        start,
+        default,
+      )
+    })
+  }
+
+  fn prompt<T>(
+    &mut self,
+    terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
+    keyboard_enhancement_supported: bool,
+    prompt: impl FnOnce() -> Result<T>,
+  ) -> Result<T> {
     self.restore(terminal)?;
-    let prompt_result = prompt_confirmation(&mut io::stdin().lock(), &mut io::stdout(), question);
+    let prompt_result = prompt();
     // Resume even if input failed; report both errors if restoration also fails.
     let resume_result = self.resume(terminal, keyboard_enhancement_supported);
     match (prompt_result, resume_result) {
-      (Ok(confirmed), Ok(())) => Ok(confirmed),
+      (Ok(answer), Ok(())) => Ok(answer),
       (Err(error), Ok(())) | (Ok(_), Err(error)) => Err(error),
       (Err(input_error), Err(resume_error)) => Err(anyhow::anyhow!(
-        "Confirmation failed: {input_error}; terminal restoration failed: {resume_error}"
+        "Prompt failed: {input_error}; terminal restoration failed: {resume_error}"
       )),
     }
   }
@@ -154,7 +253,10 @@ mod tests {
           prompt_confirmation(&mut answer.as_bytes(), &mut output, question).unwrap(),
           expected
         );
-        assert_eq!(output, format!("{question} [y/N] ").as_bytes());
+        assert_eq!(
+          output,
+          format!("⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯\n{question} [y/N] ").as_bytes()
+        );
       }
     }
   }
@@ -162,5 +264,137 @@ mod tests {
   #[test]
   fn confirmation_prompt_reports_end_of_input() {
     assert!(prompt_confirmation(&mut &b""[..], &mut Vec::new(), "Continue?").is_err());
+  }
+
+  #[test]
+  fn choice_prompt_selects_default_or_number() {
+    let choices = ["Save to song.json", "Don't save", "Cancel"];
+    for (answer, expected) in [("\n", 0), ("1\n", 0), (" 2 \n", 1), ("3\n", 2)] {
+      let mut output = Vec::new();
+      assert_eq!(
+        prompt_choice(
+          &mut answer.as_bytes(),
+          &mut output,
+          "Unsaved changes:",
+          &choices,
+          1,
+          Some(0)
+        )
+        .unwrap(),
+        expected
+      );
+      assert_eq!(
+        String::from_utf8(output).unwrap(),
+        "⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯\nUnsaved changes:\n  1. Save to song.json [default]\n  2. Don't save\n  3. Cancel\nChoice [1]: "
+      );
+    }
+
+    assert_eq!(
+      prompt_choice(
+        &mut &b"\n"[..],
+        &mut Vec::new(),
+        "Choose:",
+        &choices,
+        1,
+        Some(2)
+      )
+      .unwrap(),
+      2
+    );
+  }
+
+  #[test]
+  fn choice_prompt_supports_custom_numbering_without_a_default() {
+    let choices = ["Silent playback", "MIDI port"];
+    let mut output = Vec::new();
+    assert_eq!(
+      prompt_choice(
+        &mut &b"\n2\n0\n"[..],
+        &mut output,
+        "MIDI output:",
+        &choices,
+        0,
+        None,
+      )
+      .unwrap(),
+      0
+    );
+    assert_eq!(
+      String::from_utf8(output).unwrap(),
+      "⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯\nMIDI output:\n  0. Silent playback\n  1. MIDI port\nChoice: Enter a number from 0 to 1.\nChoice: Enter a number from 0 to 1.\nChoice: "
+    );
+    assert_eq!(
+      prompt_choice(
+        &mut &b"8\n"[..],
+        &mut Vec::new(),
+        "Choose:",
+        &choices,
+        7,
+        None
+      )
+      .unwrap(),
+      1
+    );
+    assert_eq!(
+      prompt_choice(
+        &mut &b"\n"[..],
+        &mut Vec::new(),
+        "Choose:",
+        &choices,
+        7,
+        Some(1)
+      )
+      .unwrap(),
+      1
+    );
+  }
+
+  #[test]
+  fn choice_prompt_retries_invalid_input_and_reports_errors() {
+    let mut output = Vec::new();
+    let choices = ["First", "Second"];
+    assert_eq!(
+      prompt_choice(
+        &mut &b"0\n3\nno\n2\n"[..],
+        &mut output,
+        "Choose:",
+        &choices,
+        1,
+        Some(0),
+      )
+      .unwrap(),
+      1
+    );
+    assert_eq!(
+      String::from_utf8(output)
+        .unwrap()
+        .matches("Enter a number from 1 to 2.")
+        .count(),
+      3
+    );
+    assert!(prompt_choice(&mut &b""[..], &mut Vec::new(), "Choose:", &choices, 1, None).is_err());
+    assert!(
+      prompt_choice(
+        &mut &b"\n"[..],
+        &mut Vec::new(),
+        "Choose:",
+        &choices,
+        1,
+        Some(2)
+      )
+      .is_err()
+    );
+    assert!(prompt_choice(&mut &b""[..], &mut Vec::new(), "Choose:", &[], 0, None).is_err());
+    assert!(
+      prompt_choice(
+        &mut &b""[..],
+        &mut Vec::new(),
+        "Choose:",
+        &choices,
+        usize::MAX,
+        None
+      )
+      .is_err()
+    );
   }
 }
