@@ -135,10 +135,10 @@ impl Command {
         SlotEdit::SetEffectValue(_) => "Set effect value",
       },
       Self::EditSequence { edit, .. } => match edit {
-        SequenceEdit::MoveUp => "Move sequence entry up",
-        SequenceEdit::MoveDown => "Move sequence entry down",
-        SequenceEdit::Duplicate => "Duplicate sequence entry",
-        SequenceEdit::Remove => "Remove sequence entry",
+        SequenceEdit::MoveUp => "Move sequence title up",
+        SequenceEdit::MoveDown => "Move sequence title down",
+        SequenceEdit::Duplicate => "Duplicate sequence title",
+        SequenceEdit::Remove => "Remove sequence title",
         SequenceEdit::ExtendLoop => "Extend loop",
         SequenceEdit::ClearLoop => "Clear loop",
       },
@@ -842,7 +842,7 @@ mod tests {
           index: 0,
           edit: SequenceEdit::Duplicate,
         },
-        "Duplicate sequence entry",
+        "Duplicate sequence title",
       ),
       (
         Command::InsertPattern { sequence_index: 0 },

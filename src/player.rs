@@ -140,7 +140,7 @@ struct ScheduledNote {
   event_index: usize,
 }
 
-/// Cached timing data for every row in each playable sequence entry.
+/// Cached timing data for every row in each playable sequence title.
 struct Timeline {
   /// Cached row timing data. The outer index is the sequence index and the inner index is
   /// the row index.
@@ -472,11 +472,11 @@ fn current_pattern<'a>(song: &'a AppState, player: &PlayerState) -> Result<&'a P
 }
 
 impl Timeline {
-  /// Builds row boundaries and note events for every playable sequence entry.
+  /// Builds row boundaries and note events for every playable sequence title.
   ///
   /// Effects are applied in track order before the affected row's duration is calculated, so
   /// later tracks override earlier effects in the same row. Returns an error if a playable
-  /// sequence entry does not name a pattern.
+  /// sequence title does not name a pattern.
   fn from_song(song: &AppState) -> Result<Self> {
     let last_song_index = song
       .sequence()

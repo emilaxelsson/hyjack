@@ -420,7 +420,7 @@ impl AppState {
     self.focus.refocus(&self.current_pattern_bounds());
   }
 
-  /// Navigate to the previous pattern row, crossing to the preceding sequence entry at row zero.
+  /// Navigate to the previous pattern row, crossing to the preceding sequence title at row zero.
   pub fn to_previous_pattern_row(&mut self) {
     if self.focus.row_index > 0 {
       self.focus.to_previous_row();
@@ -438,7 +438,7 @@ impl AppState {
     self.focus.refocus(&bounds);
   }
 
-  /// Navigate to the next pattern row, crossing to the following sequence entry at the last row.
+  /// Navigate to the next pattern row, crossing to the following sequence title at the last row.
   pub fn to_next_pattern_row(&mut self) {
     let bounds = self.current_pattern_bounds();
     if self.focus.row_index + 1 < bounds.num_rows.get() {
@@ -574,7 +574,7 @@ impl AppState {
     Ok(transaction)
   }
 
-  /// Duplicate the focused pattern and insert its title below the current sequence entry.
+  /// Duplicate the focused pattern and insert its title below the current sequence title.
   pub fn duplicate_focused_pattern(&mut self) {
     self
       .execute(Command::DuplicatePattern {
@@ -612,7 +612,7 @@ impl AppState {
     Ok(())
   }
 
-  /// Create a new pattern from the song defaults and insert it below the focused sequence entry.
+  /// Create a new pattern from the song defaults and insert it below the focused sequence title.
   pub fn insert_new_pattern(&mut self) {
     self
       .execute(Command::InsertPattern {
