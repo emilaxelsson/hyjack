@@ -1,5 +1,7 @@
 use std::io;
 use std::io::{BufRead, Write};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::Result;
 use crossterm::cursor::Show;
@@ -12,11 +14,53 @@ use crossterm::terminal::{
 };
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
+use signal_hook::consts::SIGINT;
 
-#[derive(Default)]
+pub struct PromptInterrupts {
+  default_action: Arc<AtomicBool>,
+}
+
+struct PromptInterruptGuard {
+  default_action: Arc<AtomicBool>,
+  previous: bool,
+}
+
+impl Drop for PromptInterruptGuard {
+  fn drop(&mut self) {
+    self.default_action.store(self.previous, Ordering::SeqCst);
+  }
+}
+
+impl PromptInterrupts {
+  /// Install the process-wide SIGINT handler once, before starting other threads.
+  ///
+  /// The handler retains its state for the lifetime of the process.
+  pub fn new() -> Result<Self> {
+    let default_action = Arc::new(AtomicBool::new(true));
+    signal_hook::flag::register_conditional_default(SIGINT, Arc::clone(&default_action))?;
+    Ok(Self { default_action })
+  }
+
+  fn guard(&self) -> PromptInterruptGuard {
+    PromptInterruptGuard {
+      default_action: Arc::clone(&self.default_action),
+      previous: self.default_action.swap(false, Ordering::SeqCst),
+    }
+  }
+
+  /// Ignore Ctrl+C while running a prompt, restoring the previous state on exit.
+  ///
+  /// Protected prompts must not overlap across threads.
+  pub fn protect<T>(&self, prompt: impl FnOnce() -> T) -> T {
+    let _guard = self.guard();
+    prompt()
+  }
+}
+
 pub struct TerminalSession {
   restored: bool,
   keyboard_enhancement_enabled: bool,
+  interrupts: PromptInterrupts,
 }
 
 fn prompt_confirmation(
@@ -113,10 +157,11 @@ pub(crate) fn prompt_choice(
 }
 
 impl TerminalSession {
-  pub fn new() -> Self {
+  pub fn new(interrupts: PromptInterrupts) -> Self {
     Self {
       restored: false,
       keyboard_enhancement_enabled: false,
+      interrupts,
     }
   }
 
@@ -238,6 +283,7 @@ impl TerminalSession {
     keyboard_enhancement_supported: bool,
     prompt: impl FnOnce() -> Result<T>,
   ) -> Result<T> {
+    let _guard = self.interrupts.guard();
     self.restore(terminal)?;
     let prompt_result = prompt();
     // Resume even if input failed; report both errors if restoration also fails.
@@ -261,6 +307,93 @@ impl Drop for TerminalSession {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[cfg(unix)]
+  const PROMPT_SIGINT_CHILD: &str = "HYJACK_TEST_PROMPT_SIGINT";
+
+  #[cfg(unix)]
+  fn run_prompt_sigint_child() -> ! {
+    use std::time::Duration;
+
+    let interrupts = PromptInterrupts::new().unwrap();
+    let interrupted = Arc::new(AtomicBool::new(false));
+    signal_hook::flag::register(SIGINT, Arc::clone(&interrupted)).unwrap();
+    // Let the parent know the signal was handled before it supplies an answer.
+    let observer = std::thread::spawn(move || {
+      while !interrupted.load(Ordering::SeqCst) {
+        std::thread::sleep(Duration::from_millis(10));
+      }
+      println!("Interrupt observed");
+    });
+    let choice = interrupts.protect(|| {
+      prompt_choice(
+        &mut io::stdin().lock(),
+        &mut io::stdout(),
+        "Choose:",
+        &["First"],
+        1,
+        None,
+      )
+      .unwrap()
+    });
+    observer.join().unwrap();
+    assert_eq!(choice, 0);
+    println!("Prompt completed");
+    io::stdout().flush().unwrap();
+    signal_hook::low_level::raise(SIGINT).unwrap();
+    panic!("SIGINT should terminate the process outside a prompt");
+  }
+
+  #[cfg(unix)]
+  fn read_until_suffix(output: &mut impl io::Read, received: &mut Vec<u8>, suffix: &[u8]) {
+    while !received.ends_with(suffix) {
+      let mut byte = [0];
+      assert_eq!(output.read(&mut byte).unwrap(), 1);
+      received.push(byte[0]);
+    }
+  }
+
+  #[cfg(unix)]
+  #[test]
+  fn ctrl_c_is_caught_only_during_prompts() {
+    use std::io::Read;
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::{Command, Stdio};
+
+    // Signal handlers are process-wide, so exercise them in a separate process.
+    if std::env::var_os(PROMPT_SIGINT_CHILD).is_some() {
+      run_prompt_sigint_child();
+    }
+
+    let mut child = Command::new(std::env::current_exe().unwrap())
+      .args([
+        "--exact",
+        "terminal::tests::ctrl_c_is_caught_only_during_prompts",
+        "--nocapture",
+      ])
+      .env(PROMPT_SIGINT_CHILD, "1")
+      .stdin(Stdio::piped())
+      .stdout(Stdio::piped())
+      .spawn()
+      .unwrap();
+    let mut output = child.stdout.take().unwrap();
+    let mut received = Vec::new();
+    read_until_suffix(&mut output, &mut received, b"Choice: ");
+    assert!(
+      Command::new("kill")
+        .args(["-INT", &child.id().to_string()])
+        .status()
+        .unwrap()
+        .success()
+    );
+    read_until_suffix(&mut output, &mut received, b"Interrupt observed\n");
+    let mut input = child.stdin.take().unwrap();
+    input.write_all(b"1\n").unwrap();
+    drop(input);
+    output.read_to_end(&mut received).unwrap();
+    assert!(String::from_utf8_lossy(&received).contains("Prompt completed"));
+    assert_eq!(child.wait().unwrap().signal(), Some(SIGINT));
+  }
 
   #[test]
   fn confirmation_prompt_requires_explicit_confirmation() {

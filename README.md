@@ -79,6 +79,8 @@ Choice: █
 Select the Hydrogen MIDI input option.
 
 The Hyjack UI starts up, and you can press `Space` to start playing.
+Ctrl+C does not terminate Hyjack while a normal-terminal prompt is open; answer
+the prompt to continue.
 
 ### Converting to Hydrogen
 

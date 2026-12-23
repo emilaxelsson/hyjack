@@ -12,7 +12,7 @@ use crossterm::terminal::{
 use hyjack::app::run_app;
 use hyjack::player::select_midi_sink;
 use hyjack::state::AppState;
-use hyjack::terminal::TerminalSession;
+use hyjack::terminal::{PromptInterrupts, TerminalSession};
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 
@@ -57,10 +57,11 @@ fn main() -> Result<()> {
   // Load early to be able to report loading errors before prompting for MIDI output.
   let state = AppState::load_from_file(&song_file_path)?;
 
-  let mut midi = select_midi_sink()?;
+  let interrupts = PromptInterrupts::new()?;
+  let mut midi = interrupts.protect(select_midi_sink)?;
   install_panic_hook();
   enable_raw_mode()?;
-  let mut session = TerminalSession::new();
+  let mut session = TerminalSession::new(interrupts);
   let keyboard_enhancement_supported = match supports_keyboard_enhancement() {
     Ok(true) => true,
     Ok(false) => {
