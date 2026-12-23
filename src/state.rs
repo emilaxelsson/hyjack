@@ -80,6 +80,33 @@ pub struct AppState {
 struct History {
   undo: Vec<Transaction>,
   redo: Vec<Transaction>,
+  // Index of the group's entry, or the next insertion point if it has no net change.
+  slot_edit_group: Option<usize>,
+}
+
+impl History {
+  fn finish_grouped_slot_edit(&mut self, group: Option<usize>) {
+    let Some(mut index) = group else {
+      return;
+    };
+
+    // The new entry follows the group's entry unless this is its first change
+    // or earlier adjustments returned the slot to its original value.
+    if self.undo.len() == index + 2 {
+      let (previous, next) = self.undo.split_at_mut(index + 1);
+      match previous[index].merge_slot_edit(&next[0]) {
+        Some(no_change) => {
+          self.undo.pop();
+          if no_change {
+            self.undo.pop();
+          }
+        }
+        // A changed target or focus starts a new group at the latest entry.
+        None => index += 1,
+      }
+    }
+    self.slot_edit_group = Some(index);
+  }
 }
 
 #[derive(Clone, Copy)]
@@ -179,6 +206,7 @@ impl AppState {
   /// The returned transaction records velocity changes, but not storage compaction.
   /// Normalization happens before serialization and persists even if writing fails.
   pub fn normalize_for_save(&mut self) -> Result<Option<Transaction>> {
+    self.end_slot_edit_group();
     self.prune_empty_tracks();
     self.prune_empty_notes();
     self.execute(Command::NormalizeVelocities)
@@ -322,6 +350,7 @@ impl AppState {
 
   fn apply_prepared_transaction(&mut self, transaction: &Transaction) -> Result<()> {
     self.apply_transaction_without_history(transaction)?;
+    self.end_slot_edit_group();
     self.history.undo.push(transaction.clone());
     self.history.redo.clear();
     Ok(())
@@ -339,6 +368,7 @@ impl AppState {
 
   /// Undo the latest edit, returning whether an edit was undone.
   pub fn undo(&mut self) -> Result<bool> {
+    self.end_slot_edit_group();
     let Some(transaction) = self.history.undo.last() else {
       return Ok(false);
     };
@@ -354,6 +384,7 @@ impl AppState {
 
   /// Redo the latest undone edit, returning whether an edit was redone.
   pub fn redo(&mut self) -> Result<bool> {
+    self.end_slot_edit_group();
     let Some(transaction) = self.history.redo.last().cloned() else {
       return Ok(false);
     };
@@ -702,6 +733,16 @@ impl AppState {
     });
   }
 
+  pub(crate) fn begin_slot_edit_group(&mut self) {
+    if self.history.slot_edit_group.is_none() {
+      self.history.slot_edit_group = Some(self.history.undo.len());
+    }
+  }
+
+  pub(crate) fn end_slot_edit_group(&mut self) {
+    self.history.slot_edit_group = None;
+  }
+
   /// Set the instrument of the focused note from a digit typed in the pattern editor.
   pub fn set_focused_note_instrument_digit(&mut self, digit: u8, now: Instant) {
     let instrument = enter_digit(&mut self.instrument_digit_entry, digit, now);
@@ -754,9 +795,12 @@ impl AppState {
       .expect("a focused slot edit must prepare from the current state")
     {
       transaction.set_slot_history_focus(self.sequence.focus_index);
+      // Ordinary transactions close the group; preserve it for this slot edit.
+      let group = self.history.slot_edit_group.take();
       self
         .apply_prepared_transaction(&transaction)
         .expect("a focused slot edit must apply to the state it was prepared from");
+      self.history.finish_grouped_slot_edit(group);
     }
   }
 

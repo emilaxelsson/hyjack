@@ -12,6 +12,8 @@
 //! session-only undo history; [`Transaction::inverted`] reverses event order and
 //! values for undo. Transactions also retain optional display and focus context,
 //! which does not change the document events.
+//! Consecutive adjustments in pattern-element edit mode are coalesced into a
+//! single slot event, unless an intervening operation ends the group.
 //!
 //! # History locations
 //!
@@ -786,6 +788,37 @@ fn set_slot_bound(slot: &mut Slot, column: TrackColumn, maximum: bool, state: &A
 }
 
 impl Transaction {
+  /// Merge consecutive edits to the same focused slot.
+  ///
+  /// Returns `None` if the edits cannot be merged, or whether the merged edit
+  /// restores the original value.
+  pub(super) fn merge_slot_edit(&mut self, next: &Self) -> Option<bool> {
+    if self.events.len() != 1 || next.events.len() != 1 || self.history_focus != next.history_focus
+    {
+      return None;
+    }
+    match (&mut self.events.head, &next.events.head) {
+      (
+        Event::SlotChanged {
+          target,
+          pattern_title,
+          before,
+          after,
+        },
+        Event::SlotChanged {
+          target: next_target,
+          pattern_title: next_title,
+          before: next_before,
+          after: next_after,
+        },
+      ) if target == next_target && pattern_title == next_title && after == next_before => {
+        *after = next_after.clone();
+        Some(before == after)
+      }
+      _ => None,
+    }
+  }
+
   fn with_history_context(mut self, context: String) -> Self {
     self.history_context = Some(context);
     self

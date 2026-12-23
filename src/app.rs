@@ -2766,6 +2766,13 @@ mod tests {
       Ok((result, context.show_history))
     }
 
+    fn dispatch_element(&mut self, key: KeyCode) -> HandleEventResult {
+      self
+        .dispatch(&UIMode::EditPatternElement, KeyEvent::from(key))
+        .unwrap()
+        .0
+    }
+
     fn assert_empty_history_banner(&mut self, mode: &UIMode, key: KeyEvent, message: &str) {
       let undo = self.state.undo_history().to_vec();
       let redo = self.state.redo_history().to_vec();
@@ -2812,6 +2819,111 @@ mod tests {
       UIMode::EditSequence,
       UIMode::EditSetting(EditorSettingFocus::Octave),
     ]
+  }
+
+  fn element_history_harness() -> HistoryHarness {
+    let mut state = minimal_song();
+    state.set_focused_note(state.editor_settings.make_note(Semitone(0)));
+    state.focus.track_column = TrackColumn::Note;
+    HistoryHarness::new(state, Player::default())
+  }
+
+  #[test]
+  fn element_adjustments_form_one_reversible_edit_per_session() {
+    let mut harness = element_history_harness();
+    let before = harness.state.get_current_pattern().get_slot(0, 0);
+
+    for _ in 0..10 {
+      harness.dispatch_element(KeyCode::Up);
+    }
+    let after = harness.state.get_current_pattern().get_slot(0, 0);
+    assert_ne!(before, after);
+    assert_eq!(harness.state.undo_history().len(), 2);
+    assert_eq!(harness.state.undo_history()[1].events().count(), 1);
+    harness.dispatch_element(KeyCode::Esc);
+    harness
+      .dispatch(&UIMode::EditPattern, undo_shortcut())
+      .unwrap();
+    assert_eq!(harness.state.get_current_pattern().get_slot(0, 0), before);
+    harness
+      .dispatch(&UIMode::EditPattern, redo_shortcut())
+      .unwrap();
+    assert_eq!(harness.state.get_current_pattern().get_slot(0, 0), after);
+
+    harness.dispatch_element(KeyCode::Down);
+    harness.dispatch_element(KeyCode::Enter);
+    assert_eq!(harness.state.undo_history().len(), 3);
+    harness
+      .dispatch(&UIMode::EditPattern, undo_shortcut())
+      .unwrap();
+    assert_eq!(harness.state.get_current_pattern().get_slot(0, 0), after);
+  }
+
+  #[test]
+  fn element_edit_group_handles_repeated_bound_keys() {
+    let mut harness = element_history_harness();
+    let before = harness.state.get_current_pattern().get_slot(0, 0);
+    for key in [KeyCode::Up, KeyCode::Down, KeyCode::Home, KeyCode::Home] {
+      harness.dispatch_element(key);
+    }
+    harness
+      .dispatch(&UIMode::EditPatternElement, undo_shortcut())
+      .unwrap();
+    assert_eq!(harness.state.get_current_pattern().get_slot(0, 0), before);
+    assert_eq!(harness.state.undo_history().len(), 1);
+  }
+
+  #[test]
+  fn element_edit_group_omits_no_net_change_and_preserves_prior_history() {
+    let mut harness = element_history_harness();
+    for key in [KeyCode::Up, KeyCode::Down] {
+      harness.dispatch_element(key);
+    }
+    assert_eq!(harness.state.undo_history().len(), 1);
+    harness.dispatch_element(KeyCode::Up);
+    assert_eq!(harness.state.undo_history().len(), 2);
+  }
+
+  #[test]
+  fn element_edit_groups_end_on_undo_and_redo() {
+    let mut harness = element_history_harness();
+    harness.dispatch_element(KeyCode::Up);
+    harness
+      .dispatch(&UIMode::EditPatternElement, undo_shortcut())
+      .unwrap();
+    harness
+      .dispatch(&UIMode::EditPatternElement, redo_shortcut())
+      .unwrap();
+    harness.dispatch_element(KeyCode::Up);
+    assert_eq!(harness.state.undo_history().len(), 3);
+  }
+
+  #[test]
+  fn element_edit_groups_end_on_save() {
+    let mut harness = element_history_harness();
+    harness.dispatch_element(KeyCode::Up);
+    let directory = tempfile::tempdir().unwrap();
+    harness
+      .state
+      .save_to_file(&directory.path().join("song.json"))
+      .unwrap();
+    harness.dispatch_element(KeyCode::Up);
+    assert_eq!(harness.state.undo_history().len(), 3);
+  }
+
+  #[test]
+  fn element_edit_groups_end_on_playback() {
+    let mut harness = element_history_harness();
+    harness.dispatch_element(KeyCode::Up);
+    let player_mode = harness
+      .dispatch_element(KeyCode::Char(' '))
+      .new_mode
+      .unwrap();
+    harness
+      .dispatch(&player_mode, KeyEvent::from(KeyCode::Char(' ')))
+      .unwrap();
+    harness.dispatch_element(KeyCode::Up);
+    assert_eq!(harness.state.undo_history().len(), 3);
   }
 
   #[test]
@@ -3192,6 +3304,18 @@ fn handle_edit_pattern_element_event(state: &mut AppState, key: KeyEvent) -> Han
   let mut new_mode: Option<UIMode> = None;
   let mut handled = false;
 
+  if matches!(
+    key.code,
+    KeyCode::Up
+      | KeyCode::Down
+      | KeyCode::PageUp
+      | KeyCode::PageDown
+      | KeyCode::Home
+      | KeyCode::End
+  ) {
+    state.begin_slot_edit_group();
+  }
+
   match key.code {
     KeyCode::Up => {
       state.adjust_focused_note(true, true);
@@ -3219,10 +3343,12 @@ fn handle_edit_pattern_element_event(state: &mut AppState, key: KeyEvent) -> Han
     }
     KeyCode::Enter if key.modifiers == KeyModifiers::CONTROL => {
       state.copy_focused_note_attributes_to_editor_settings();
+      state.end_slot_edit_group();
       new_mode = Some(UIMode::EditPattern);
       handled = true;
     }
     KeyCode::Enter | KeyCode::Esc => {
+      state.end_slot_edit_group();
       new_mode = Some(UIMode::EditPattern);
       handled = true;
     }
@@ -3493,6 +3619,7 @@ fn handle_event(
       });
     }
 
+    state.end_slot_edit_group();
     context.player.start(state, context.midi, context.now)?;
     return Ok(HandleEventResult {
       handled: true,
@@ -3528,6 +3655,7 @@ fn handle_event(
   }
 
   if key.code == KeyCode::Char('q') && key.modifiers == KeyModifiers::CONTROL {
+    state.end_slot_edit_group();
     return Ok(HandleEventResult {
       handled: true,
       quit: true,
