@@ -2765,16 +2765,32 @@ mod tests {
       let result = handle_event(mode, Event::Key(key), &mut self.state, &mut context)?;
       Ok((result, context.show_history))
     }
+
+    fn assert_empty_history_banner(&mut self, mode: &UIMode, key: KeyEvent, message: &str) {
+      let undo = self.state.undo_history().to_vec();
+      let redo = self.state.redo_history().to_vec();
+      let (result, show) = self.dispatch(mode, key).unwrap();
+      assert!(result.handled && !show);
+      let banner = result.banner.expect("empty history must show a banner");
+      assert_eq!(banner.text, message);
+      assert_eq!(banner.style, INFO_BANNER_STYLE);
+      assert_eq!(self.state.undo_history(), undo);
+      assert_eq!(self.state.redo_history(), redo);
+    }
   }
 
   fn undo_shortcut() -> KeyEvent {
     KeyEvent::new(KeyCode::Char('z'), KeyModifiers::CONTROL)
   }
 
+  fn redo_shortcut() -> KeyEvent {
+    KeyEvent::new(KeyCode::Char('y'), KeyModifiers::CONTROL)
+  }
+
   fn history_shortcuts() -> [KeyEvent; 3] {
     [
       undo_shortcut(),
-      KeyEvent::new(KeyCode::Char('y'), KeyModifiers::CONTROL),
+      redo_shortcut(),
       KeyEvent::new(
         KeyCode::Char('Z'),
         KeyModifiers::CONTROL | KeyModifiers::SHIFT,
@@ -2789,15 +2805,18 @@ mod tests {
     HistoryHarness::new(state, Player::default())
   }
 
-  #[test]
-  fn history_shortcuts_dispatch_in_all_edit_modes() {
-    let modes = [
+  fn history_edit_modes() -> [UIMode; 4] {
+    [
       UIMode::EditPattern,
       UIMode::EditPatternElement,
       UIMode::EditSequence,
       UIMode::EditSetting(EditorSettingFocus::Octave),
-    ];
-    for mode in modes {
+    ]
+  }
+
+  #[test]
+  fn history_shortcuts_dispatch_in_all_edit_modes() {
+    for mode in history_edit_modes() {
       let mut harness = HistoryHarness::new(song_with_unsaved_changes(), Player::default());
       let (result, show) = harness.dispatch(&mode, undo_shortcut()).unwrap();
       assert!(result.handled && !show);
@@ -2935,18 +2954,10 @@ mod tests {
   }
 
   #[test]
-  fn history_shortcuts_do_not_warn_for_known_or_empty_history() {
+  fn history_shortcuts_do_not_warn_for_known_history() {
     let mut state = minimal_song();
     state.set_focused_note_effect(Some(Effect::Delay(TwoDigits::new(1).unwrap())));
     let mut harness = HistoryHarness::new(state, Player::default());
-    assert!(
-      harness
-        .dispatch(&UIMode::EditPattern, undo_shortcut())
-        .unwrap()
-        .0
-        .banner
-        .is_none()
-    );
     assert!(
       harness
         .dispatch(&UIMode::EditPattern, undo_shortcut())
@@ -3007,15 +3018,26 @@ mod tests {
   }
 
   #[test]
-  fn undo_shortcut_with_empty_history_is_handled() {
-    let mut harness = HistoryHarness::new(minimal_song(), Player::default());
-    assert!(
-      harness
-        .dispatch(&UIMode::EditPattern, undo_shortcut())
-        .unwrap()
-        .0
-        .handled
-    );
+  fn history_shortcuts_show_banner_for_new_song() {
+    for mode in history_edit_modes() {
+      let mut harness = HistoryHarness::new(minimal_song(), Player::default());
+      harness.assert_empty_history_banner(&mode, undo_shortcut(), "Nothing to undo");
+      harness.assert_empty_history_banner(&mode, redo_shortcut(), "Nothing to redo");
+    }
+  }
+
+  #[test]
+  fn history_shortcuts_show_banner_when_only_opposite_history_exists() {
+    for mode in history_edit_modes() {
+      let mut state = minimal_song();
+      state.set_focused_note_effect(Some(Effect::Delay(TwoDigits::new(1).unwrap())));
+      let mut harness = HistoryHarness::new(state, Player::default());
+      harness.assert_empty_history_banner(&mode, redo_shortcut(), "Nothing to redo");
+      assert!(harness.state.undo().unwrap());
+      harness.assert_empty_history_banner(&mode, undo_shortcut(), "Nothing to undo");
+      assert!(harness.state.redo().unwrap());
+      harness.assert_empty_history_banner(&mode, redo_shortcut(), "Nothing to redo");
+    }
   }
 
   #[test]
@@ -3384,9 +3406,19 @@ fn handle_history_shortcut(
   )?;
   Ok(Some(HandleEventResult {
     handled: true,
-    banner: changed
-      .then(|| undo_redo_banner(state, direction))
-      .flatten(),
+    banner: if changed {
+      undo_redo_banner(state, direction)
+    } else {
+      let message = match direction {
+        HistoryDirection::Undo => "Nothing to undo",
+        HistoryDirection::Redo => "Nothing to redo",
+      };
+      Some(Banner::with_timeout(
+        message.to_string(),
+        INFO_BANNER_STYLE,
+        BANNER_TIMEOUT,
+      ))
+    },
     ..Default::default()
   }))
 }
