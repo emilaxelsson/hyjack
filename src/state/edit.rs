@@ -106,6 +106,7 @@ pub enum Event {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Transaction {
   description: &'static str,
+  history_context: Option<String>,
   events: NonEmpty<Event>,
 }
 
@@ -161,44 +162,24 @@ impl Command {
         }
         Ok(Some(Transaction {
           description,
+          history_context: None,
           events: NonEmpty::new(Event::SongTitleChanged {
             before: state.song_title.clone(),
             after,
           }),
         }))
       }
-      Self::EditSlot { target, edit } => {
-        let pattern = state
-          .patterns
-          .get(target.pattern_index)
-          .ok_or_else(|| anyhow::anyhow!("Pattern index is out of bounds"))?;
-        ensure!(
-          target.row_index < pattern.num_rows.get(),
-          "Row index is out of bounds"
-        );
-        ensure!(
-          target.track_index < state.track_titles.len(),
-          "Track index is out of bounds"
-        );
-        let before = pattern.get_slot(target.row_index, target.track_index);
-        let mut after = before.clone();
-        edit.apply(&mut after, state);
-        if before == after {
-          return Ok(None);
-        }
-        Ok(Some(Transaction {
-          description,
-          events: NonEmpty::new(Event::SlotChanged {
-            target,
-            pattern_title: pattern.title.clone(),
-            before,
-            after,
-          }),
-        }))
-      }
+      Self::EditSlot { target, edit } => prepare_slot_edit(state, target, edit, description),
       Self::EditSequence { index, edit } => {
         let sequence = edit_sequence(&state.sequence, index, edit)?;
-        Ok(sequence_event(&state.sequence, &sequence).map(|event| single_event(description, event)))
+        Ok(sequence_event(&state.sequence, &sequence).map(|event| {
+          let transaction = single_event(description, event);
+          if matches!(edit, SequenceEdit::ClearLoop) {
+            transaction
+          } else {
+            transaction.with_history_context(sequence_context(state, index))
+          }
+        }))
       }
       Self::RenamePattern {
         pattern_index,
@@ -218,6 +199,53 @@ impl Command {
       Self::NormalizeVelocities => Ok(prepare_velocity_normalization(state, description)),
     }
   }
+}
+
+fn prepare_slot_edit(
+  state: &AppState,
+  target: SlotTarget,
+  edit: SlotEdit,
+  description: &'static str,
+) -> Result<Option<Transaction>> {
+  let pattern = state
+    .patterns
+    .get(target.pattern_index)
+    .ok_or_else(|| anyhow::anyhow!("Pattern index is out of bounds"))?;
+  ensure!(
+    target.row_index < pattern.num_rows.get(),
+    "Row index is out of bounds"
+  );
+  ensure!(
+    target.track_index < state.track_titles.len(),
+    "Track index is out of bounds"
+  );
+  let before = pattern.get_slot(target.row_index, target.track_index);
+  let mut after = before.clone();
+  edit.apply(&mut after, state);
+  if before == after {
+    return Ok(None);
+  }
+  Ok(Some(
+    single_event(
+      description,
+      Event::SlotChanged {
+        target,
+        pattern_title: pattern.title.clone(),
+        before,
+        after,
+      },
+    )
+    .with_history_context(format!(
+      "{} / {} / row {}",
+      pattern.title,
+      state.track_titles[target.track_index],
+      target.row_index + 1
+    )),
+  ))
+}
+
+fn sequence_context(state: &AppState, index: usize) -> String {
+  format!("sequence {}: {}", index + 1, state.sequence.titles[index])
 }
 
 fn prepare_velocity_normalization(
@@ -255,9 +283,16 @@ fn prepare_velocity_normalization(
       }
     }
   }
-  NonEmpty::from_vec(events).map(|events| Transaction {
-    description,
-    events,
+  NonEmpty::from_vec(events).map(|events| {
+    let count = events.len();
+    Transaction {
+      description,
+      history_context: Some(format!(
+        "{count} {}",
+        if count == 1 { "slot" } else { "slots" }
+      )),
+      events,
+    }
   })
 }
 
@@ -301,7 +336,9 @@ fn prepare_pattern_rename(
     after: Some(after),
   }];
   events.extend(sequence_event(&state.sequence, &sequence));
-  Ok(Some(transaction(description, events)))
+  Ok(Some(
+    transaction(description, events).with_history_context(pattern.title.clone()),
+  ))
 }
 
 fn prepare_pattern_insertion(
@@ -344,16 +381,19 @@ fn prepare_pattern_insertion(
   if sequence_index == state.sequence.end_of_song {
     sequence.end_of_song += 1;
   }
-  Ok(Some(pattern_sequence_transaction(
-    state,
-    &sequence,
-    description,
-    Event::PatternChanged {
-      index: state.patterns.len(),
-      before: None,
-      after: Some(pattern),
-    },
-  )))
+  Ok(Some(
+    pattern_sequence_transaction(
+      state,
+      &sequence,
+      description,
+      Event::PatternChanged {
+        index: state.patterns.len(),
+        before: None,
+        after: Some(pattern),
+      },
+    )
+    .with_history_context(format!("after {}", sequence_context(state, sequence_index))),
+  ))
 }
 
 fn prepare_pattern_deletion(
@@ -398,16 +438,19 @@ fn prepare_pattern_deletion(
   sequence.end_of_song = remaining_song - 1;
   // Removing references may invalidate either endpoint.
   sequence.loop_region = None;
-  Ok(Some(pattern_sequence_transaction(
-    state,
-    &sequence,
-    description,
-    Event::PatternChanged {
-      index: pattern_index,
-      before: Some(state.patterns[pattern_index].clone()),
-      after: None,
-    },
-  )))
+  Ok(Some(
+    pattern_sequence_transaction(
+      state,
+      &sequence,
+      description,
+      Event::PatternChanged {
+        index: pattern_index,
+        before: Some(state.patterns[pattern_index].clone()),
+        after: None,
+      },
+    )
+    .with_history_context(sequence_context(state, sequence_index)),
+  ))
 }
 
 fn pattern_sequence_transaction(
@@ -428,6 +471,7 @@ fn pattern_sequence_transaction(
 fn single_event(description: &'static str, event: Event) -> Transaction {
   Transaction {
     description,
+    history_context: None,
     events: NonEmpty::new(event),
   }
 }
@@ -435,6 +479,7 @@ fn single_event(description: &'static str, event: Event) -> Transaction {
 fn transaction(description: &'static str, events: Vec<Event>) -> Transaction {
   Transaction {
     description,
+    history_context: None,
     events: NonEmpty::from_vec(events).expect("transaction must not be empty"),
   }
 }
@@ -632,9 +677,19 @@ fn set_slot_bound(slot: &mut Slot, column: TrackColumn, maximum: bool, state: &A
 }
 
 impl Transaction {
+  fn with_history_context(mut self, context: String) -> Self {
+    self.history_context = Some(context);
+    self
+  }
+
   /// Describe the command that originated this transaction.
   pub fn description(&self) -> &str {
     self.description
+  }
+
+  /// Context captured when the edit was prepared, for display in history.
+  pub fn history_context(&self) -> Option<&str> {
+    self.history_context.as_deref()
   }
 
   pub fn events(&self) -> impl Iterator<Item = &Event> {
@@ -658,7 +713,10 @@ impl Transaction {
         event
       })
       .collect();
-    transaction(self.description, events)
+    Self {
+      history_context: self.history_context.clone(),
+      ..transaction(self.description, events)
+    }
   }
 
   pub(super) fn apply_to(&self, state: &mut AppState) -> Result<()> {
@@ -820,6 +878,36 @@ mod tests {
   }
 
   #[test]
+  fn structural_edits_capture_the_selected_sequence_location() {
+    let mut state = test_state();
+    let insertion = state
+      .execute(Command::InsertPattern { sequence_index: 0 })
+      .unwrap()
+      .unwrap();
+    assert_eq!(
+      insertion.history_context(),
+      Some("after sequence 1: Pattern")
+    );
+    let duplication = state
+      .execute(Command::DuplicatePattern { sequence_index: 1 })
+      .unwrap()
+      .unwrap();
+    assert_eq!(
+      duplication.history_context(),
+      Some("after sequence 2: New pattern")
+    );
+    let deletion = state
+      .execute(Command::DeletePattern { sequence_index: 1 })
+      .unwrap()
+      .unwrap();
+    assert_eq!(deletion.history_context(), Some("sequence 2: New pattern"));
+    assert_eq!(
+      deletion.inverted().history_context(),
+      deletion.history_context()
+    );
+  }
+
+  #[test]
   fn inverse_round_trips_each_event_kind_and_compound_pattern_edits() {
     let mut state = test_state();
     // Later commands operate on the document produced by earlier commands.
@@ -969,6 +1057,7 @@ mod tests {
     let mut state = test_state();
     let transaction = Transaction {
       description: "Test stale transaction",
+      history_context: None,
       events: NonEmpty::from_vec(vec![
         Event::SongTitleChanged {
           before: "Test song".to_owned(),
@@ -1093,6 +1182,7 @@ mod tests {
     // The title event succeeds in isolation, but the following slot event is stale.
     let transaction = Transaction {
       description: "Test stale transaction",
+      history_context: None,
       events: NonEmpty::from_vec(vec![
         Event::SongTitleChanged {
           before: "Test song".to_owned(),

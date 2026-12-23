@@ -475,6 +475,7 @@ mod tests {
 
   use super::*;
   use crate::player::{MIDI_NOTE_ON, MIDI_PROGRAM_CHANGE, SilentMidiSink};
+  use crate::state::edit::{Command, SlotEdit, SlotTarget};
   use crate::state::instruments::{InstrumentMetadata, InstrumentName, Instruments};
   use crate::state::minimal_song;
   use crate::state::pattern::{Effect, Note, Octave, Slot, Track, TrackColumn, Velocity};
@@ -2880,7 +2881,7 @@ mod tests {
         "│ ꠵ Undo stack\n",
         "  1. Rename song\n",
         "  --------------------------------------\n",
-        "  1. Rename pattern\n",
+        "  1. Rename pattern — Pattern\n",
         "│ ꠵ Redo stack\n",
         "╰───────────────────────────────────────"
       )
@@ -2894,7 +2895,7 @@ mod tests {
         "  (no history)\n",
         "  --------------------------------------\n",
         "  1. Rename song\n",
-        "  2. Rename pattern\n",
+        "  2. Rename pattern — Pattern\n",
         "│ ꠵ Redo stack\n",
         "╰───────────────────────────────────────"
       )
@@ -2920,22 +2921,71 @@ mod tests {
         "╭───────────────────────────────────────\n",
         "│ ꠵ Undo stack\n",
         "  6. Rename song\n",
-        "  5. Rename pattern\n",
+        "  5. Rename pattern — Pattern 0\n",
         "  4. Rename song\n",
-        "  3. Rename pattern\n",
+        "  3. Rename pattern — Pattern 1\n",
         "  2. Rename song\n",
-        "  1. Rename pattern\n",
+        "  1. Rename pattern — Pattern 2\n",
         "  --------------------------------------\n",
         "  1. Rename song\n",
-        "  2. Rename pattern\n",
+        "  2. Rename pattern — Pattern 3\n",
         "  3. Rename song\n",
-        "  4. Rename pattern\n",
+        "  4. Rename pattern — Pattern 4\n",
         "  5. Rename song\n",
-        "  6. Rename pattern\n",
+        "  6. Rename pattern — Pattern 5\n",
         "│ ꠵ Redo stack\n",
         "╰───────────────────────────────────────"
       )
     );
+  }
+
+  #[test]
+  fn history_format_keeps_original_locations_across_rename_and_undo() {
+    fn assert_original_locations(state: &AppState) {
+      let history = format_history(state);
+      for entry in [
+        "Set effect — Pattern / Bass / row 1",
+        "Duplicate sequence title — sequence 1: Pattern",
+        "Duplicate sequence title — sequence 2: Pattern",
+        "Rename pattern — Pattern",
+      ] {
+        assert!(history.contains(entry), "missing {entry} in {history}");
+      }
+    }
+
+    let mut state = minimal_song();
+    state.test_track_titles_mut().push("Bass".to_owned());
+    state
+      .execute(Command::EditSlot {
+        target: SlotTarget {
+          pattern_index: 0,
+          track_index: 1,
+          row_index: 0,
+        },
+        edit: SlotEdit::SetEffect(Some(Effect::Delay(TwoDigits::new(1).unwrap()))),
+      })
+      .unwrap();
+    state
+      .execute(Command::EditSequence {
+        index: 0,
+        edit: SequenceEdit::Duplicate,
+      })
+      .unwrap();
+    state
+      .execute(Command::EditSequence {
+        index: 1,
+        edit: SequenceEdit::Duplicate,
+      })
+      .unwrap();
+    state.rename_focused_pattern("Renamed".to_owned()).unwrap();
+
+    assert_original_locations(&state);
+    for _ in 0..4 {
+      state.undo().unwrap();
+    }
+    assert_original_locations(&state);
+    state.redo().unwrap();
+    assert_original_locations(&state);
   }
 }
 
@@ -3395,8 +3445,12 @@ pub fn traverse_history(
   Ok(changed)
 }
 
-fn format_history_entry(index: usize, description: &str) -> String {
-  format!("  {}. {description}", index + 1)
+fn format_history_entry(index: usize, transaction: &crate::state::edit::Transaction) -> String {
+  let context = transaction
+    .history_context()
+    .map(|context| format!(" — {context}"))
+    .unwrap_or_default();
+  format!("  {}. {}{context}", index + 1, transaction.description())
 }
 
 fn format_history(state: &AppState) -> String {
@@ -3417,7 +3471,7 @@ fn format_history(state: &AppState) -> String {
       .enumerate()
       .rev()
     {
-      lines.push(format_history_entry(index, transaction.description()));
+      lines.push(format_history_entry(index, transaction));
     }
   }
   lines.push("  --------------------------------------".to_owned());
@@ -3425,7 +3479,7 @@ fn format_history(state: &AppState) -> String {
     lines.push("  (no history)".to_owned());
   } else {
     for (index, transaction) in redo.iter().rev().take(HISTORY_DISPLAY_LIMIT).enumerate() {
-      lines.push(format_history_entry(index, transaction.description()));
+      lines.push(format_history_entry(index, transaction));
     }
   }
   lines.push("│ ꠵ Redo stack".to_string());

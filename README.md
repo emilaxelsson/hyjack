@@ -151,6 +151,10 @@ When playback is stopped and no input dialog is open:
   * `Ctrl+y` – Redo the last undone edit
   * `Ctrl+Shift+z` – Show undo/redo history in the underlying terminal; press `Enter` to return
 
+History locations use the names and positions at the time of the edit, with rows and
+sequence positions numbered from 1. Pattern insertions show the sequence entry they
+were inserted after; normalization summarizes the number of changed slots.
+
 ### Pattern panel
 
 The two upper letter rows on the keyboard correspond to notes in the following way:

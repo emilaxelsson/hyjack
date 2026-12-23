@@ -1202,6 +1202,8 @@ mod tests {
 
     let transaction = state.normalize_for_save().unwrap().unwrap();
     assert_eq!(transaction.description(), "Normalize velocities");
+    assert_eq!(transaction.history_context(), Some("2 slots"));
+    assert_eq!(transaction.inverted().history_context(), Some("2 slots"));
     let events = transaction.events().collect::<Vec<_>>();
     assert_eq!(events.len(), 2);
     for (event, row, before, after) in [(events[0], 0, 70, 60), (events[1], 1, 20, 10)] {
