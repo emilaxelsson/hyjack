@@ -948,6 +948,7 @@ mod tests {
     std::fs::write(&snapshot_path, serde_json::to_string(&state).unwrap()).unwrap();
 
     let transaction = state.normalize_for_save().unwrap().unwrap();
+    assert_eq!(transaction.description(), "Normalize velocities");
     let events = transaction.events().collect::<Vec<_>>();
     assert_eq!(events.len(), 2);
     for (event, row, before, after) in [(events[0], 0, 70, 60), (events[1], 1, 20, 10)] {
@@ -964,6 +965,14 @@ mod tests {
     }
     assert_eq!(state.patterns[0].tracks.len(), 1);
     assert_eq!(state.patterns[0].tracks[0].notes.len(), 2);
+    state.apply_transaction(&transaction.inverted()).unwrap();
+    for (row, velocity) in [(0, 70), (1, 20)] {
+      assert_eq!(
+        state.patterns[0].get_note(row, 0).unwrap().velocity,
+        Velocity(velocity)
+      );
+    }
+    state.apply_transaction(&transaction).unwrap();
     assert!(state.normalize_for_save().unwrap().is_none());
     // A later pattern event must replay even though compaction had no event.
     let rename = state

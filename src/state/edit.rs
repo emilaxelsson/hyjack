@@ -105,12 +105,54 @@ pub enum Event {
 /// The changes belonging to one logical edit.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Transaction {
+  description: &'static str,
   events: NonEmpty<Event>,
 }
 
 impl Command {
+  fn description(&self) -> &'static str {
+    match self {
+      Self::RenameSong { .. } => "Rename song",
+      Self::EditSlot { edit, .. } => match edit {
+        SlotEdit::SetNote(_) => "Set note",
+        SlotEdit::RemoveNote => "Remove note",
+        SlotEdit::Clear => "Clear slot",
+        SlotEdit::Adjust { column, .. } => match column {
+          TrackColumn::Note => "Adjust note",
+          TrackColumn::Instrument => "Adjust instrument",
+          TrackColumn::Velocity => "Adjust velocity",
+          TrackColumn::Effect => "Adjust effect",
+        },
+        SlotEdit::SetBound { column, .. } => match column {
+          TrackColumn::Note => "Set note limit",
+          TrackColumn::Instrument => "Set instrument limit",
+          TrackColumn::Velocity => "Set velocity limit",
+          TrackColumn::Effect => "Set effect limit",
+        },
+        SlotEdit::SetInstrument(_) => "Set instrument",
+        SlotEdit::SetVelocity(_) => "Set velocity",
+        SlotEdit::SetEffect(_) => "Set effect",
+        SlotEdit::SetEffectValue(_) => "Set effect value",
+      },
+      Self::EditSequence { edit, .. } => match edit {
+        SequenceEdit::MoveUp => "Move sequence entry up",
+        SequenceEdit::MoveDown => "Move sequence entry down",
+        SequenceEdit::Duplicate => "Duplicate sequence entry",
+        SequenceEdit::Remove => "Remove sequence entry",
+        SequenceEdit::ExtendLoop => "Extend loop",
+        SequenceEdit::ClearLoop => "Clear loop",
+      },
+      Self::InsertPattern { .. } => "Insert pattern",
+      Self::DuplicatePattern { .. } => "Duplicate pattern",
+      Self::DeletePattern { .. } => "Delete pattern",
+      Self::RenamePattern { .. } => "Rename pattern",
+      Self::NormalizeVelocities => "Normalize velocities",
+    }
+  }
+
   /// Validate the request and produce a transaction, or none for a no-op.
   pub fn prepare(self, state: &AppState) -> Result<Option<Transaction>> {
+    let description = self.description();
     match self {
       Self::RenameSong { title } => {
         let after = normalize_and_validate_name("Song title", &title)?;
@@ -118,6 +160,7 @@ impl Command {
           return Ok(None);
         }
         Ok(Some(Transaction {
+          description,
           events: NonEmpty::new(Event::SongTitleChanged {
             before: state.song_title.clone(),
             after,
@@ -144,6 +187,7 @@ impl Command {
           return Ok(None);
         }
         Ok(Some(Transaction {
+          description,
           events: NonEmpty::new(Event::SlotChanged {
             target,
             pattern_title: pattern.title.clone(),
@@ -154,26 +198,32 @@ impl Command {
       }
       Self::EditSequence { index, edit } => {
         let sequence = edit_sequence(&state.sequence, index, edit)?;
-        Ok(sequence_event(&state.sequence, &sequence).map(single_event))
+        Ok(sequence_event(&state.sequence, &sequence).map(|event| single_event(description, event)))
       }
       Self::RenamePattern {
         pattern_index,
         title,
-      } => prepare_pattern_rename(state, pattern_index, &title),
+      } => prepare_pattern_rename(state, pattern_index, &title, description),
       Self::InsertPattern { sequence_index } | Self::DuplicatePattern { sequence_index } => {
         prepare_pattern_insertion(
           state,
           sequence_index,
           matches!(self, Self::DuplicatePattern { .. }),
+          description,
         )
       }
-      Self::DeletePattern { sequence_index } => prepare_pattern_deletion(state, sequence_index),
-      Self::NormalizeVelocities => Ok(prepare_velocity_normalization(state)),
+      Self::DeletePattern { sequence_index } => {
+        prepare_pattern_deletion(state, sequence_index, description)
+      }
+      Self::NormalizeVelocities => Ok(prepare_velocity_normalization(state, description)),
     }
   }
 }
 
-fn prepare_velocity_normalization(state: &AppState) -> Option<Transaction> {
+fn prepare_velocity_normalization(
+  state: &AppState,
+  description: &'static str,
+) -> Option<Transaction> {
   let mut events = Vec::new();
   for (pattern_index, pattern) in state.patterns.iter().enumerate() {
     for (track_index, track) in pattern.tracks.iter().enumerate() {
@@ -205,7 +255,10 @@ fn prepare_velocity_normalization(state: &AppState) -> Option<Transaction> {
       }
     }
   }
-  NonEmpty::from_vec(events).map(|events| Transaction { events })
+  NonEmpty::from_vec(events).map(|events| Transaction {
+    description,
+    events,
+  })
 }
 
 fn pattern_title_available(state: &AppState, title: &str, except: Option<usize>) -> bool {
@@ -220,6 +273,7 @@ fn prepare_pattern_rename(
   state: &AppState,
   pattern_index: usize,
   title: &str,
+  description: &'static str,
 ) -> Result<Option<Transaction>> {
   let pattern = state
     .patterns
@@ -247,13 +301,14 @@ fn prepare_pattern_rename(
     after: Some(after),
   }];
   events.extend(sequence_event(&state.sequence, &sequence));
-  Ok(Some(transaction(events)))
+  Ok(Some(transaction(description, events)))
 }
 
 fn prepare_pattern_insertion(
   state: &AppState,
   sequence_index: usize,
   duplicate: bool,
+  description: &'static str,
 ) -> Result<Option<Transaction>> {
   ensure!(
     sequence_index < state.sequence.titles.len(),
@@ -292,6 +347,7 @@ fn prepare_pattern_insertion(
   Ok(Some(pattern_sequence_transaction(
     state,
     &sequence,
+    description,
     Event::PatternChanged {
       index: state.patterns.len(),
       before: None,
@@ -303,6 +359,7 @@ fn prepare_pattern_insertion(
 fn prepare_pattern_deletion(
   state: &AppState,
   sequence_index: usize,
+  description: &'static str,
 ) -> Result<Option<Transaction>> {
   let title = state
     .sequence
@@ -344,6 +401,7 @@ fn prepare_pattern_deletion(
   Ok(Some(pattern_sequence_transaction(
     state,
     &sequence,
+    description,
     Event::PatternChanged {
       index: pattern_index,
       before: Some(state.patterns[pattern_index].clone()),
@@ -355,22 +413,28 @@ fn prepare_pattern_deletion(
 fn pattern_sequence_transaction(
   state: &AppState,
   sequence: &Sequence,
+  description: &'static str,
   pattern: Event,
 ) -> Transaction {
-  transaction(vec![
-    pattern,
-    sequence_event(&state.sequence, sequence).expect("pattern edit must change the sequence"),
-  ])
+  transaction(
+    description,
+    vec![
+      pattern,
+      sequence_event(&state.sequence, sequence).expect("pattern edit must change the sequence"),
+    ],
+  )
 }
 
-fn single_event(event: Event) -> Transaction {
+fn single_event(description: &'static str, event: Event) -> Transaction {
   Transaction {
+    description,
     events: NonEmpty::new(event),
   }
 }
 
-fn transaction(events: Vec<Event>) -> Transaction {
+fn transaction(description: &'static str, events: Vec<Event>) -> Transaction {
   Transaction {
+    description,
     events: NonEmpty::from_vec(events).expect("transaction must not be empty"),
   }
 }
@@ -568,8 +632,33 @@ fn set_slot_bound(slot: &mut Slot, column: TrackColumn, maximum: bool, state: &A
 }
 
 impl Transaction {
+  /// Describe the command that originated this transaction.
+  pub fn description(&self) -> &str {
+    self.description
+  }
+
   pub fn events(&self) -> impl Iterator<Item = &Event> {
     self.events.iter()
+  }
+
+  /// Reverse the event order and swap each event's expected and resulting values.
+  pub fn inverted(&self) -> Self {
+    let events = self
+      .events
+      .iter()
+      .rev()
+      .map(|event| {
+        let mut event = event.clone();
+        match &mut event {
+          Event::SongTitleChanged { before, after } => std::mem::swap(before, after),
+          Event::SlotChanged { before, after, .. } => std::mem::swap(before, after),
+          Event::SequenceChanged { before, after } => std::mem::swap(before, after),
+          Event::PatternChanged { before, after, .. } => std::mem::swap(before, after),
+        }
+        event
+      })
+      .collect();
+    transaction(self.description, events)
   }
 
   pub(super) fn apply_to(&self, state: &mut AppState) -> Result<()> {
@@ -688,6 +777,22 @@ mod tests {
     }
   }
 
+  fn assert_same_document(actual: &AppState, expected: &AppState) {
+    assert_eq!(actual.song_title, expected.song_title);
+    assert_eq!(
+      SequenceDocument::from(&actual.sequence),
+      SequenceDocument::from(&expected.sequence)
+    );
+    assert_eq!(actual.patterns.len(), expected.patterns.len());
+    assert!(
+      actual
+        .patterns
+        .iter()
+        .zip(&expected.patterns)
+        .all(|(a, b)| pattern_document_eq(a, b))
+    );
+  }
+
   #[test]
   fn command_records_change_and_replays_without_session_state() {
     let mut state = test_state();
@@ -715,6 +820,130 @@ mod tests {
   }
 
   #[test]
+  fn inverse_round_trips_each_event_kind_and_compound_pattern_edits() {
+    let mut state = test_state();
+    // Later commands operate on the document produced by earlier commands.
+    let commands = [
+      (
+        Command::RenameSong {
+          title: "New song".to_owned(),
+        },
+        "Rename song",
+      ),
+      (
+        Command::EditSlot {
+          target: target(0, 0),
+          edit: SlotEdit::Clear,
+        },
+        "Clear slot",
+      ),
+      (
+        Command::EditSequence {
+          index: 0,
+          edit: SequenceEdit::Duplicate,
+        },
+        "Duplicate sequence entry",
+      ),
+      (
+        Command::InsertPattern { sequence_index: 0 },
+        "Insert pattern",
+      ),
+      (
+        Command::RenamePattern {
+          pattern_index: 0,
+          title: "Renamed".to_owned(),
+        },
+        "Rename pattern",
+      ),
+      (
+        Command::DuplicatePattern { sequence_index: 0 },
+        "Duplicate pattern",
+      ),
+      (
+        Command::EditSequence {
+          index: 0,
+          edit: SequenceEdit::ExtendLoop,
+        },
+        "Extend loop",
+      ),
+      (
+        Command::DeletePattern { sequence_index: 1 },
+        "Delete pattern",
+      ),
+    ];
+    for (command, description) in commands {
+      let before = state.clone();
+      let transaction = state.execute(command).unwrap().unwrap();
+      let after = state.clone();
+      assert_eq!(transaction.description(), description);
+      let inverse = transaction.inverted();
+      assert_eq!(inverse.description(), description);
+      assert_eq!(inverse.inverted(), transaction);
+
+      state.apply_transaction(&inverse).unwrap();
+      assert_same_document(&state, &before);
+      assert_eq!(state.focus.row_index, before.focus.row_index);
+      assert_eq!(state.sequence.focus_index, before.sequence.focus_index);
+
+      state.apply_transaction(&transaction).unwrap();
+      assert_same_document(&state, &after);
+    }
+  }
+
+  #[test]
+  fn inverse_reverses_dependent_events() {
+    let mut state = test_state();
+    let original = transaction(
+      "Rename twice",
+      vec![
+        Event::SongTitleChanged {
+          before: "Test song".to_owned(),
+          after: "First".to_owned(),
+        },
+        Event::SongTitleChanged {
+          before: "First".to_owned(),
+          after: "Second".to_owned(),
+        },
+      ],
+    );
+    state.apply_transaction(&original).unwrap();
+    let inverse = original.inverted();
+    state.apply_transaction(&inverse).unwrap();
+    assert_eq!(state.song_title(), "Test song");
+    state.apply_transaction(&original).unwrap();
+    assert_eq!(state.song_title(), "Second");
+  }
+
+  #[test]
+  fn stale_inverse_is_atomic() {
+    let mut state = test_state();
+    state
+      .execute(Command::RenameSong {
+        title: "Second".to_owned(),
+      })
+      .unwrap()
+      .unwrap();
+
+    // The first inverse event is valid, but the second is stale.
+    let stale = transaction(
+      "Stale inverse",
+      vec![
+        Event::SongTitleChanged {
+          before: "Test song".to_owned(),
+          after: "Unrelated".to_owned(),
+        },
+        Event::SongTitleChanged {
+          before: "First".to_owned(),
+          after: "Second".to_owned(),
+        },
+      ],
+    )
+    .inverted();
+    assert!(state.apply_transaction(&stale).is_err());
+    assert_eq!(state.song_title(), "Second");
+  }
+
+  #[test]
   fn invalid_and_unchanged_commands_do_not_change_state() {
     let mut state = test_state();
     assert!(
@@ -739,6 +968,7 @@ mod tests {
   fn stale_transaction_fails_without_applying_earlier_events() {
     let mut state = test_state();
     let transaction = Transaction {
+      description: "Test stale transaction",
       events: NonEmpty::from_vec(vec![
         Event::SongTitleChanged {
           before: "Test song".to_owned(),
@@ -862,6 +1092,7 @@ mod tests {
     state.track_titles.push("Second track".to_owned());
     // The title event succeeds in isolation, but the following slot event is stale.
     let transaction = Transaction {
+      description: "Test stale transaction",
       events: NonEmpty::from_vec(vec![
         Event::SongTitleChanged {
           before: "Test song".to_owned(),
