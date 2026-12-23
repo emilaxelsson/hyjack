@@ -1,3 +1,4 @@
+pub mod clipboard;
 pub mod edit;
 pub mod editor_settings;
 pub mod instruments;

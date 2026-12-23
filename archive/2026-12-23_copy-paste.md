@@ -42,5 +42,6 @@ Selection can never span more than one pattern at a time.
 
 - Step 1 complete: selection tracks inclusive row and whole-track bounds, stays within the current sequence entry, and is not saved or recorded in undo history. Shift navigation extends the selection; ordinary navigation and `Shift+Tab` clear it.
 - Step 2 complete: selected slots are highlighted across whole tracks and inclusive rows using background colors, with distinct focused-row colors and cursor visibility preserved. Highlighting follows the pattern viewport when scrolling.
-- Copy/paste is not yet available. Next: step 3, clipboard representation; steps 4–5 remain for cut/paste edits and shortcuts.
-- Verified selection navigation, boundaries, clearing, `Shift+Tab`, session-only serialization, highlighting, focus styles, and scrolling. `cargo build`, `cargo +nightly fmt`, `cargo clippy`, and `cargo test` all passed.
+- Step 3 complete: a versioned system-clipboard format captures selected rectangles or the focused slot, including empty and effect-only slots. Clipboard access and decoding return errors, and malformed rectangles and out-of-range slot values are rejected. The clipboard handle must remain alive during the application session.
+- Copy/paste shortcuts and user-facing error banners are not yet available. Next: step 4, cut/paste transactions; cut must copy successfully before changing the document. Step 5 will wire up shortcuts and report errors in the UI.
+- Verified selection navigation, highlighting, clipboard round trips and failure cases. `cargo build`, `cargo +nightly fmt`, `cargo clippy`, and `cargo test` all passed. Clipboard tests use a test backend; system clipboard interoperability has not been tested interactively.
