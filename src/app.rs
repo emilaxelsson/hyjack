@@ -26,6 +26,7 @@ use crate::utils::TwoDigits;
 
 const SAVE_BANNER_TIMEOUT: Duration = Duration::from_millis(1400);
 const MAX_EVENT_POLL_TIMEOUT: Duration = Duration::from_millis(100);
+const HISTORY_DISPLAY_LIMIT: usize = 6;
 
 #[derive(Clone, Copy)]
 struct Viewports {
@@ -49,6 +50,7 @@ enum ViewportSync {
   PlayerPosition,
 }
 
+#[derive(Default)]
 struct HandleEventResult {
   /// Whether the event was handled by the UI. Intended for testing.
   handled: bool,
@@ -61,6 +63,7 @@ struct HandleEventResult {
 }
 
 struct EventContext<'a> {
+  sequence_scroll_state: &'a mut ScrollViewState,
   pattern_scroll_state: &'a mut ScrollViewState,
   viewports: Viewports,
   optional_dialog: &'a mut Option<InputDialog<AppState>>,
@@ -68,6 +71,7 @@ struct EventContext<'a> {
   player: &'a mut Player,
   midi: &'a mut dyn MidiSink,
   now: Instant,
+  show_history: bool,
 }
 
 impl Banner {
@@ -536,9 +540,11 @@ mod tests {
     song_file_path: &Path,
     now: Instant,
   ) -> Result<HandleEventResult> {
+    let mut sequence_scroll_state = ScrollViewState::default();
     let mut pattern_scroll_state = ScrollViewState::default();
     let mut dialog = None;
     let mut context = EventContext {
+      sequence_scroll_state: &mut sequence_scroll_state,
       pattern_scroll_state: &mut pattern_scroll_state,
       viewports: Viewports {
         sequence_height: 1,
@@ -549,6 +555,7 @@ mod tests {
       player,
       midi,
       now,
+      show_history: false,
     };
     handle_event(
       &UIMode::Player {
@@ -1026,10 +1033,12 @@ mod tests {
   }
 
   fn sequence_key(state: &mut AppState, player: &mut Player, key: KeyEvent) -> HandleEventResult {
+    let mut sequence_scroll_state = ScrollViewState::default();
     let mut pattern_scroll_state = ScrollViewState::default();
     let mut dialog = None;
     let mut midi = SilentMidiSink;
     let mut context = EventContext {
+      sequence_scroll_state: &mut sequence_scroll_state,
       pattern_scroll_state: &mut pattern_scroll_state,
       viewports: Viewports {
         sequence_height: 10,
@@ -1040,6 +1049,7 @@ mod tests {
       player,
       midi: &mut midi,
       now: Instant::now(),
+      show_history: false,
     };
     handle_event(&UIMode::EditSequence, Event::Key(key), state, &mut context).unwrap()
   }
@@ -2617,6 +2627,7 @@ mod tests {
   #[test]
   fn dialog_and_player_modes_capture_global_shortcuts() {
     let mut state = test_state();
+    let mut sequence_scroll_state = ScrollViewState::default();
     let mut pattern_scroll_state = ScrollViewState::default();
     let viewports = Viewports {
       sequence_height: 1,
@@ -2629,6 +2640,7 @@ mod tests {
 
     let result = {
       let mut context = EventContext {
+        sequence_scroll_state: &mut sequence_scroll_state,
         pattern_scroll_state: &mut pattern_scroll_state,
         viewports,
         optional_dialog: &mut dialog,
@@ -2636,6 +2648,7 @@ mod tests {
         player: &mut player,
         midi: &mut midi,
         now: Instant::now(),
+        show_history: false,
       };
       handle_event(&UIMode::EditPattern, quit.clone(), &mut state, &mut context).unwrap()
     };
@@ -2644,6 +2657,7 @@ mod tests {
     dialog = None;
     let result = {
       let mut context = EventContext {
+        sequence_scroll_state: &mut sequence_scroll_state,
         pattern_scroll_state: &mut pattern_scroll_state,
         viewports,
         optional_dialog: &mut dialog,
@@ -2651,6 +2665,7 @@ mod tests {
         player: &mut player,
         midi: &mut midi,
         now: Instant::now(),
+        show_history: false,
       };
       handle_event(
         &UIMode::Player {
@@ -2663,6 +2678,235 @@ mod tests {
       .unwrap()
     };
     assert!(result.quit);
+  }
+
+  struct HistoryHarness {
+    state: AppState,
+    player: Player,
+    sequence_scroll: ScrollViewState,
+    pattern_scroll: ScrollViewState,
+    dialog: Option<InputDialog<AppState>>,
+  }
+
+  impl HistoryHarness {
+    fn new(state: AppState, player: Player) -> Self {
+      Self {
+        state,
+        player,
+        sequence_scroll: ScrollViewState::default(),
+        pattern_scroll: ScrollViewState::default(),
+        dialog: None,
+      }
+    }
+
+    fn dispatch(&mut self, mode: &UIMode, key: KeyEvent) -> Result<(HandleEventResult, bool)> {
+      let mut midi = SilentMidiSink;
+      let mut context = EventContext {
+        sequence_scroll_state: &mut self.sequence_scroll,
+        pattern_scroll_state: &mut self.pattern_scroll,
+        viewports: Viewports {
+          sequence_height: 1,
+          pattern_size: Size::new(40, 2),
+        },
+        optional_dialog: &mut self.dialog,
+        song_file_path: Path::new("test.json"),
+        player: &mut self.player,
+        midi: &mut midi,
+        now: Instant::now(),
+        show_history: false,
+      };
+      let result = handle_event(mode, Event::Key(key), &mut self.state, &mut context)?;
+      Ok((result, context.show_history))
+    }
+  }
+
+  fn undo_shortcut() -> KeyEvent {
+    KeyEvent::new(KeyCode::Char('z'), KeyModifiers::CONTROL)
+  }
+
+  fn history_shortcuts() -> [KeyEvent; 3] {
+    [
+      undo_shortcut(),
+      KeyEvent::new(KeyCode::Char('y'), KeyModifiers::CONTROL),
+      KeyEvent::new(
+        KeyCode::Char('Z'),
+        KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+      ),
+    ]
+  }
+
+  fn harness_with_undo_and_redo() -> HistoryHarness {
+    let mut state = song_with_unsaved_changes();
+    state.rename_song("Another".to_owned()).unwrap();
+    state.undo().unwrap();
+    HistoryHarness::new(state, Player::default())
+  }
+
+  #[test]
+  fn history_shortcuts_dispatch_in_all_edit_modes() {
+    let modes = [
+      UIMode::EditPattern,
+      UIMode::EditPatternElement,
+      UIMode::EditSequence,
+      UIMode::EditSetting(EditorSettingFocus::Octave),
+    ];
+    for mode in modes {
+      let mut harness = HistoryHarness::new(song_with_unsaved_changes(), Player::default());
+      let (result, show) = harness.dispatch(&mode, undo_shortcut()).unwrap();
+      assert!(result.handled && !show);
+      assert_eq!(harness.state.song_title(), "Test song");
+      for ch in ['z', 'Z'] {
+        let (result, show) = harness
+          .dispatch(
+            &mode,
+            KeyEvent::new(
+              KeyCode::Char(ch),
+              KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+            ),
+          )
+          .unwrap();
+        assert!(result.handled && show);
+        assert_eq!(harness.state.redo_history().len(), 1);
+      }
+      let (result, show) = harness
+        .dispatch(
+          &mode,
+          KeyEvent::new(KeyCode::Char('y'), KeyModifiers::CONTROL),
+        )
+        .unwrap();
+      assert!(result.handled && !show);
+      assert_eq!(harness.state.song_title(), "Changed");
+    }
+  }
+
+  #[test]
+  fn dialog_captures_history_shortcuts() {
+    let mut harness = harness_with_undo_and_redo();
+    harness.dialog = Some(pattern_title_dialog(&harness.state));
+    for key in history_shortcuts() {
+      let (_, show) = harness.dispatch(&UIMode::EditPattern, key).unwrap();
+      assert!(!show);
+      assert_eq!(harness.state.undo_history().len(), 1);
+      assert_eq!(harness.state.redo_history().len(), 1);
+    }
+  }
+
+  #[test]
+  fn history_shortcuts_are_inactive_in_player_mode() {
+    let mut harness = harness_with_undo_and_redo();
+    harness
+      .player
+      .start(&harness.state, &mut SilentMidiSink, Instant::now())
+      .unwrap();
+    let deadline = harness.player.next_deadline();
+    let mode = UIMode::Player {
+      previous_mode: Box::new(UIMode::EditPattern),
+    };
+    for key in history_shortcuts() {
+      let (result, show) = harness.dispatch(&mode, key).unwrap();
+      assert!(!result.handled && !show);
+      assert_eq!(harness.state.undo_history().len(), 1);
+      assert_eq!(harness.state.redo_history().len(), 1);
+      assert_eq!(harness.player.next_deadline(), deadline);
+    }
+  }
+
+  #[test]
+  fn undo_shortcut_synchronizes_structural_edits() {
+    let (state, player) = history_with_second_pattern_focused();
+    let mut harness = HistoryHarness::new(state, player);
+    harness.sequence_scroll.set_offset((0, 10).into());
+    harness.pattern_scroll.set_offset((0, 50).into());
+    harness
+      .dispatch(&UIMode::EditPattern, undo_shortcut())
+      .unwrap();
+    assert_history_clamped(
+      &harness.state,
+      &harness.player,
+      &harness.sequence_scroll,
+      &harness.pattern_scroll,
+    );
+  }
+
+  #[test]
+  fn undo_shortcut_with_empty_history_is_handled() {
+    let mut harness = HistoryHarness::new(minimal_song(), Player::default());
+    assert!(
+      harness
+        .dispatch(&UIMode::EditPattern, undo_shortcut())
+        .unwrap()
+        .0
+        .handled
+    );
+  }
+
+  #[test]
+  fn undo_shortcut_propagates_replay_errors() {
+    let mut state = minimal_song();
+    state.insert_new_pattern();
+    // Alter the sequence outside the transaction to make its inverse stale.
+    state.test_sequence_mut().loop_region = Some((0, 0));
+    let mut harness = HistoryHarness::new(state, Player::default());
+    assert!(
+      harness
+        .dispatch(&UIMode::EditPattern, undo_shortcut())
+        .is_err()
+    );
+    assert_eq!(harness.state.undo_history().len(), 1);
+  }
+
+  #[test]
+  fn history_format_shows_empty_and_partial_stacks() {
+    let mut state = minimal_song();
+    assert_eq!(
+      format_history(&state),
+      "(no undo history)\n----------------------------------------\n(no redo history)"
+    );
+    state.rename_song("Edited".to_owned()).unwrap();
+    state.rename_focused_pattern("Renamed".to_owned()).unwrap();
+    state.undo().unwrap();
+    assert_eq!(
+      format_history(&state),
+      "undo  1. Rename song\n----------------------------------------\nredo  1. Rename pattern"
+    );
+    state.undo().unwrap();
+    assert_eq!(
+      format_history(&state),
+      "(no undo history)\n----------------------------------------\nredo  1. Rename song\n      2. Rename pattern"
+    );
+  }
+
+  #[test]
+  fn history_format_limits_each_stack_to_six_nearest_entries() {
+    let mut state = minimal_song();
+    // Alternating descriptions make ordering visible on both sides of the separator.
+    for index in 0..8 {
+      state.rename_song(format!("Song {index}")).unwrap();
+      state
+        .rename_focused_pattern(format!("Pattern {index}"))
+        .unwrap();
+    }
+    for _ in 0..8 {
+      state.undo().unwrap();
+    }
+    assert_eq!(
+      format_history(&state),
+      concat!(
+        "      6. Rename song\n",
+        "      5. Rename pattern\n",
+        "      4. Rename song\n",
+        "      3. Rename pattern\n",
+        "      2. Rename song\n",
+        "undo  1. Rename pattern\n",
+        "----------------------------------------\n",
+        "redo  1. Rename song\n",
+        "      2. Rename pattern\n",
+        "      3. Rename song\n",
+        "      4. Rename pattern\n",
+        "      5. Rename song\n",
+        "      6. Rename pattern"
+      )
+    );
   }
 }
 
@@ -2846,6 +3090,42 @@ fn handle_player_event(
   })
 }
 
+/// Handle history before mode-specific keys, but only after dialogs have captured input.
+fn handle_history_shortcut(
+  mode: &UIMode,
+  key: KeyEvent,
+  state: &mut AppState,
+  context: &mut EventContext<'_>,
+) -> Result<bool> {
+  if matches!(mode, UIMode::Player { .. }) {
+    return Ok(false);
+  }
+
+  let direction = match (key.code, key.modifiers) {
+    (KeyCode::Char('z'), KeyModifiers::CONTROL) => HistoryDirection::Undo,
+    (KeyCode::Char('y'), KeyModifiers::CONTROL) => HistoryDirection::Redo,
+    (KeyCode::Char('z' | 'Z'), modifiers)
+      if modifiers == KeyModifiers::CONTROL | KeyModifiers::SHIFT =>
+    {
+      context.show_history = true;
+      return Ok(true);
+    }
+    _ => return Ok(false),
+  };
+  traverse_history(
+    direction,
+    state,
+    context.player,
+    context.sequence_scroll_state,
+    context.pattern_scroll_state,
+    (
+      context.viewports.sequence_height,
+      context.viewports.pattern_size,
+    ),
+  )?;
+  Ok(true)
+}
+
 fn handle_event(
   mode: &UIMode,
   event: Event,
@@ -2880,6 +3160,13 @@ fn handle_event(
       viewport_sync: ViewportSync::None,
     });
   };
+
+  if handle_history_shortcut(mode, key, state, context)? {
+    return Ok(HandleEventResult {
+      handled: true,
+      ..Default::default()
+    });
+  }
 
   if key.code == KeyCode::Char(' ') && key.modifiers == KeyModifiers::NONE {
     if let UIMode::Player { previous_mode } = mode {
@@ -3079,6 +3366,48 @@ pub fn traverse_history(
   Ok(changed)
 }
 
+fn format_history_entry(label: &str, index: usize, description: &str) -> String {
+  let label = if index == 0 { label } else { "    " };
+  format!("{label}  {}. {description}", index + 1)
+}
+
+fn format_history(state: &AppState) -> String {
+  let mut lines = Vec::new();
+  let undo = state.undo_history();
+  let redo = state.redo_history();
+  if undo.is_empty() {
+    lines.push("(no undo history)".to_owned());
+  } else {
+    // Both stacks have their next entry last. Show the closest undo at the bottom.
+    for (index, transaction) in undo
+      .iter()
+      .rev()
+      .take(HISTORY_DISPLAY_LIMIT)
+      .enumerate()
+      .rev()
+    {
+      lines.push(format_history_entry(
+        "undo",
+        index,
+        transaction.description(),
+      ));
+    }
+  }
+  lines.push("----------------------------------------".to_owned());
+  if redo.is_empty() {
+    lines.push("(no redo history)".to_owned());
+  } else {
+    for (index, transaction) in redo.iter().rev().take(HISTORY_DISPLAY_LIMIT).enumerate() {
+      lines.push(format_history_entry(
+        "redo",
+        index,
+        transaction.description(),
+      ));
+    }
+  }
+  lines.join("\n")
+}
+
 /// Polls for input until the next playback deadline or the maximum poll timeout.
 ///
 /// In player mode, processes due playback events after polling, even when input
@@ -3242,8 +3571,9 @@ pub fn run_app(
     if input_ready {
       let event = event::read()?;
 
-      let result = {
+      let (result, show_history) = {
         let mut context = EventContext {
+          sequence_scroll_state: &mut sequence_scroll_state,
           pattern_scroll_state: &mut pattern_scroll_state,
           viewports,
           optional_dialog: &mut dialog,
@@ -3251,9 +3581,19 @@ pub fn run_app(
           player: &mut player,
           midi,
           now: Instant::now(),
+          show_history: false,
         };
-        handle_event(&mode, event, &mut state, &mut context)?
+        let result = handle_event(&mode, event, &mut state, &mut context)?;
+        (result, context.show_history)
       };
+
+      if show_history {
+        session.show_info(
+          terminal,
+          keyboard_enhancement_supported,
+          &format_history(&state),
+        )?;
+      }
 
       if result.quit {
         if let UIMode::Player { previous_mode } = &mode {
