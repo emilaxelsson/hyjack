@@ -1,14 +1,18 @@
 use nonempty::NonEmpty;
 use ratatui::Frame;
 use ratatui::layout::{Offset, Position, Rect, Size};
+use ratatui::style::Style;
 use ratatui::widgets::{Block, Paragraph};
 use tui_scrollview::{ScrollView, ScrollViewState, ScrollbarVisibility};
 
-use crate::state::pattern::{Effect, Octave, Pattern, Semitone, Slot, Track, TrackColumn};
+use crate::state::pattern::{
+  Effect, Octave, Pattern, PatternSelection, Semitone, Slot, Track, TrackColumn,
+};
 use crate::ui::common::rect_from_origin;
 use crate::ui::render::style::{
   ELEMENT_EDITING_FOCUSED_ROW_STYLE, FOCUSED_ROW_STYLE, INACTIVE_FOCUSED_ROW_STYLE,
-  PANEL_AREA_STYLE, SUB_TITLE_STYLE, default_block,
+  PANEL_AREA_STYLE, PATTERN_SELECTION_STYLE, SELECTED_ELEMENT_EDITING_FOCUSED_ROW_STYLE,
+  SELECTED_FOCUSED_ROW_STYLE, SELECTED_INACTIVE_FOCUSED_ROW_STYLE, SUB_TITLE_STYLE, default_block,
 };
 
 pub const TRACK_COLUMN_WIDTH: u16 = 15;
@@ -69,31 +73,71 @@ pub enum TrackActivity {
   ElementEditing,
 }
 
+impl TrackActivity {
+  fn focused_row_style(self, selected: bool) -> Style {
+    match (self, selected) {
+      (Self::Inactive, false) => INACTIVE_FOCUSED_ROW_STYLE,
+      (Self::Active, false) => FOCUSED_ROW_STYLE,
+      (Self::ElementEditing, false) => ELEMENT_EDITING_FOCUSED_ROW_STYLE,
+      (Self::Inactive, true) => SELECTED_INACTIVE_FOCUSED_ROW_STYLE,
+      (Self::Active, true) => SELECTED_FOCUSED_ROW_STYLE,
+      (Self::ElementEditing, true) => SELECTED_ELEMENT_EDITING_FOCUSED_ROW_STYLE,
+    }
+  }
+}
+
+fn draw_track_background(
+  scroll_view: &mut ScrollView,
+  current_track_area: Rect,
+  focused_row_area: Rect,
+  activity: TrackActivity,
+  selection: Option<PatternSelection>,
+) {
+  let focused_row_track_area = focused_row_area.intersection(current_track_area);
+  scroll_view.render_widget(Block::default().style(PANEL_AREA_STYLE), current_track_area);
+  if let Some(selection) = selection {
+    let rows = selection.rows();
+    let selected_area = Rect {
+      x: current_track_area.x,
+      y: *rows.start() as u16,
+      width: TRACK_COLUMN_WIDTH,
+      height: (rows.end() - rows.start() + 1) as u16,
+    };
+    scroll_view.render_widget(
+      Block::default().style(PATTERN_SELECTION_STYLE),
+      selected_area,
+    );
+  }
+  // The focused row is painted last and needs a distinct style when selected.
+  let focused_row_selected =
+    selection.is_some_and(|selection| selection.rows().contains(&(focused_row_area.y as usize)));
+  scroll_view.render_widget(
+    Block::default().style(activity.focused_row_style(focused_row_selected)),
+    focused_row_track_area,
+  );
+}
+
 fn draw_track(
   scroll_view: &mut ScrollView,
   focused_row_area: Rect,
-  content_height: u16,
   activity: TrackActivity,
   track_index: usize,
   track: Option<&Track>,
   num_rows: usize,
+  selection: Option<PatternSelection>,
 ) {
   let current_track_area = Rect {
     x: track_start_offset(track_index) as u16,
     y: 0,
     width: TRACK_COLUMN_WIDTH,
-    height: content_height,
+    height: num_rows as u16,
   };
-  let focused_row_track_area = focused_row_area.intersection(current_track_area);
-  scroll_view.render_widget(Block::default().style(PANEL_AREA_STYLE), current_track_area);
-  let focused_row_style = match activity {
-    TrackActivity::Inactive => INACTIVE_FOCUSED_ROW_STYLE,
-    TrackActivity::Active => FOCUSED_ROW_STYLE,
-    TrackActivity::ElementEditing => ELEMENT_EDITING_FOCUSED_ROW_STYLE,
-  };
-  scroll_view.render_widget(
-    Block::default().style(focused_row_style),
-    focused_row_track_area,
+  draw_track_background(
+    scroll_view,
+    current_track_area,
+    focused_row_area,
+    activity,
+    selection.filter(|selection| selection.tracks().contains(&track_index)),
   );
 
   for row_idx in 0..num_rows {
@@ -114,11 +158,11 @@ fn draw_track(
 pub fn draw_tracks(
   current_pattern: &Pattern,
   track_titles: &NonEmpty<String>,
-  content_height: u16,
   scroll_view: &mut ScrollView,
   focused_row_area: Rect,
   activity: TrackActivity,
   editing_track_index: Option<usize>,
+  selection: Option<PatternSelection>,
 ) {
   for track_index in 0..track_titles.len() {
     let track_activity = if editing_track_index == Some(track_index) {
@@ -129,11 +173,11 @@ pub fn draw_tracks(
     draw_track(
       scroll_view,
       focused_row_area,
-      content_height,
       track_activity,
       track_index,
       current_pattern.tracks.get(track_index),
       current_pattern.num_rows.get(),
+      selection,
     );
   }
 }

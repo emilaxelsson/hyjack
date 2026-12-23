@@ -41,6 +41,6 @@ Selection can never span more than one pattern at a time.
 ## Current status
 
 - Step 1 complete: selection tracks inclusive row and whole-track bounds, stays within the current sequence entry, and is not saved or recorded in undo history. Shift navigation extends the selection; ordinary navigation and `Shift+Tab` clear it.
-- Selection navigation and tests have been refactored for clarity. The selection is not yet highlighted, and copy/paste is not yet available.
-- Next: step 2, selection highlighting. Steps 3–5 remain: clipboard representation, cut/paste edits, and shortcuts.
-- Verified selection navigation, boundaries, clearing, `Shift+Tab`, and session-only serialization. After the refactor, `cargo build`, `cargo +nightly fmt`, `cargo clippy`, and `cargo test` all passed.
+- Step 2 complete: selected slots are highlighted across whole tracks and inclusive rows using background colors, with distinct focused-row colors and cursor visibility preserved. Highlighting follows the pattern viewport when scrolling.
+- Copy/paste is not yet available. Next: step 3, clipboard representation; steps 4–5 remain for cut/paste edits and shortcuts.
+- Verified selection navigation, boundaries, clearing, `Shift+Tab`, session-only serialization, highlighting, focus styles, and scrolling. `cargo build`, `cargo +nightly fmt`, `cargo clippy`, and `cargo test` all passed.

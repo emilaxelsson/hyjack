@@ -253,11 +253,11 @@ pub fn draw_pattern_panel(
   draw_tracks(
     current_pattern,
     state.track_titles(),
-    content_height,
     &mut scroll_view,
     focused_row_area,
     track_activity,
     editing_track_index,
+    state.pattern_selection(),
   );
 
   frame.render_stateful_widget(scroll_view, notes_area, pattern_scroll_state);
@@ -306,4 +306,182 @@ pub fn draw_pattern_panel(
   );
 
   viewport_size
+}
+
+#[cfg(test)]
+mod tests {
+  use std::num::NonZero;
+
+  use ratatui::Terminal;
+  use ratatui::backend::TestBackend;
+  use ratatui::buffer::Buffer;
+  use ratatui::style::{Color, Modifier};
+
+  use super::*;
+  use crate::state::pattern::{PatternPosition, TrackColumn};
+  use crate::ui::render::style::{
+    INACTIVE_FOCUSED_ROW_BG, PANEL_AREA_BG, PATTERN_SELECTION_STYLE,
+    SELECTED_ELEMENT_EDITING_FOCUSED_ROW_STYLE, SELECTED_FOCUSED_ROW_STYLE,
+    SELECTED_INACTIVE_FOCUSED_ROW_STYLE,
+  };
+
+  fn selection_state() -> AppState {
+    let mut state = crate::state::test_state();
+    state.test_patterns_mut()[0].num_rows = NonZero::new(12).unwrap();
+    for title in ["Track 2", "Track 3", "Track 4"] {
+      state.test_track_titles_mut().push(title.to_owned());
+    }
+    state.focus.row_index = 3;
+    state.focus.track_index = 1;
+    state.focus.track_column = TrackColumn::Velocity;
+    state.set_pattern_selection(PatternPosition {
+      row_index: 0,
+      track_index: 0,
+    });
+    state
+  }
+
+  fn render_pattern(
+    terminal: &mut Terminal<TestBackend>,
+    state: &AppState,
+    mode: &UIMode,
+    scroll: &mut ScrollViewState,
+  ) {
+    let active = matches!(mode, UIMode::EditPattern | UIMode::EditPatternElement);
+    terminal
+      .draw(|frame| {
+        draw_pattern_panel(frame, mode, state, active, scroll, frame.area());
+      })
+      .unwrap();
+  }
+
+  fn assert_background(buffer: &Buffer, x: u16, y: u16, background: Color) {
+    let cell = &buffer[(x, y)];
+    assert_eq!(cell.bg, background, "at ({x}, {y})");
+    assert!(
+      !cell.modifier.contains(Modifier::UNDERLINED),
+      "at ({x}, {y})"
+    );
+  }
+
+  #[test]
+  fn selection_highlights_whole_tracks_and_inclusive_rows() {
+    let state = selection_state();
+    let mut terminal = Terminal::new(TestBackend::new(65, 12)).unwrap();
+    let mut scroll = ScrollViewState::default();
+    render_pattern(&mut terminal, &state, &UIMode::EditPattern, &mut scroll);
+
+    let buffer = terminal.backend().buffer();
+    // The title and track names occupy two rows; tracks are 15 cells plus a spacer.
+    for x in [0, 3, 4, 8, 12, 14, 16, 20, 24, 28, 30] {
+      assert_background(buffer, x, 3, PATTERN_SELECTION_STYLE.bg.unwrap());
+    }
+    assert_eq!(buffer[(0, 2)].symbol(), "C");
+    assert_background(buffer, 0, 2, PATTERN_SELECTION_STYLE.bg.unwrap());
+    assert_eq!(buffer[(32, 3)].bg, PANEL_AREA_BG);
+    assert_eq!(buffer[(0, 6)].bg, PANEL_AREA_BG);
+    assert_ne!(buffer[(15, 3)].bg, PATTERN_SELECTION_STYLE.bg.unwrap());
+    assert!(!buffer[(32, 3)].modifier.contains(Modifier::UNDERLINED));
+    assert!(!buffer[(15, 3)].modifier.contains(Modifier::UNDERLINED));
+    assert!(!buffer[(0, 6)].modifier.contains(Modifier::UNDERLINED));
+    assert!(!buffer[(0, 1)].modifier.contains(Modifier::UNDERLINED));
+  }
+
+  #[test]
+  fn selected_focused_row_and_cursor_reflect_panel_activity() {
+    let state = selection_state();
+    for (mode, active, selected_focus_bg) in [
+      (
+        UIMode::EditPattern,
+        true,
+        SELECTED_FOCUSED_ROW_STYLE.bg.unwrap(),
+      ),
+      (
+        UIMode::EditPatternElement,
+        true,
+        SELECTED_ELEMENT_EDITING_FOCUSED_ROW_STYLE.bg.unwrap(),
+      ),
+      (
+        UIMode::EditSequence,
+        false,
+        SELECTED_INACTIVE_FOCUSED_ROW_STYLE.bg.unwrap(),
+      ),
+    ] {
+      let mut terminal = Terminal::new(TestBackend::new(65, 12)).unwrap();
+      let mut scroll = ScrollViewState::default();
+      render_pattern(&mut terminal, &state, &mode, &mut scroll);
+      let backend = terminal.backend();
+      let buffer = backend.buffer();
+      for x in [0, 3, 4, 8, 12, 14, 16, 20, 24, 28, 30] {
+        // Only the second selected track enters element-editing style.
+        let expected_bg = if x >= 16 {
+          selected_focus_bg
+        } else if active {
+          SELECTED_FOCUSED_ROW_STYLE.bg.unwrap()
+        } else {
+          SELECTED_INACTIVE_FOCUSED_ROW_STYLE.bg.unwrap()
+        };
+        assert_background(buffer, x, 5, expected_bg);
+      }
+      assert_eq!(
+        buffer[(32, 5)].bg,
+        if active {
+          FOCUSED_ROW_BG
+        } else {
+          INACTIVE_FOCUSED_ROW_BG
+        }
+      );
+      assert_eq!(backend.cursor_visible(), active);
+      if active {
+        assert_eq!(backend.cursor_position(), Position::new(24, 5));
+      }
+    }
+  }
+
+  #[test]
+  fn clearing_selection_restores_unselected_background() {
+    let mut state = selection_state();
+    let mut terminal = Terminal::new(TestBackend::new(65, 12)).unwrap();
+    let mut scroll = ScrollViewState::default();
+    render_pattern(&mut terminal, &state, &UIMode::EditPattern, &mut scroll);
+    assert_background(
+      terminal.backend().buffer(),
+      0,
+      3,
+      PATTERN_SELECTION_STYLE.bg.unwrap(),
+    );
+    state.clear_pattern_selection();
+    render_pattern(&mut terminal, &state, &UIMode::EditPattern, &mut scroll);
+    assert_background(terminal.backend().buffer(), 0, 3, PANEL_AREA_BG);
+    assert_background(terminal.backend().buffer(), 0, 5, FOCUSED_ROW_BG);
+  }
+
+  #[test]
+  fn selection_tracks_scrolled_content_and_cursor_in_reverse_direction() {
+    let mut state = selection_state();
+    state.focus.row_index = 4;
+    state.focus.track_index = 2;
+    state.focus.track_column = TrackColumn::Effect;
+    state.set_pattern_selection(PatternPosition {
+      row_index: 6,
+      track_index: 1,
+    });
+
+    let mut terminal = Terminal::new(TestBackend::new(35, 10)).unwrap();
+    let mut scroll = ScrollViewState::with_offset(Position::new(16, 2));
+    render_pattern(&mut terminal, &state, &UIMode::EditPattern, &mut scroll);
+
+    assert_eq!(scroll.offset(), Position::new(16, 2));
+    let backend = terminal.backend();
+    let buffer = backend.buffer();
+    for x in [0, 14, 16, 30] {
+      assert_background(buffer, x, 5, PATTERN_SELECTION_STYLE.bg.unwrap());
+      assert_background(buffer, x, 4, SELECTED_FOCUSED_ROW_STYLE.bg.unwrap());
+      assert_background(buffer, x, 6, PATTERN_SELECTION_STYLE.bg.unwrap());
+      assert!(!buffer[(x, 3)].modifier.contains(Modifier::UNDERLINED));
+    }
+    assert!(!buffer[(15, 5)].modifier.contains(Modifier::UNDERLINED));
+    assert!(backend.cursor_visible());
+    assert_eq!(backend.cursor_position(), Position::new(28, 4));
+  }
 }
