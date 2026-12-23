@@ -144,6 +144,12 @@ Some of the keyboard shortcuts (e.g. `Ctrl+Enter`) only work with the [Kitty key
   * `Ctrl+s` – Save the song to file
   * `Ctrl+q` – Quit the application
 
+When playback is stopped and no input dialog is open:
+
+  * `Ctrl+z` – Undo the last document edit
+  * `Ctrl+y` – Redo the last undone edit
+  * `Ctrl+Shift+z` – Show undo/redo history in the underlying terminal; press `Enter` to return
+
 ### Pattern panel
 
 The two upper letter rows on the keyboard correspond to notes in the following way:
