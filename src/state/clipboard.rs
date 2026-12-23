@@ -7,6 +7,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
 use super::AppState;
+use super::edit::{Command, RectangleEdit, SlotTarget, Transaction};
 use super::instruments::InstrumentIndex;
 use super::pattern::{Note, PatternPosition, Slot, Velocity};
 
@@ -136,6 +137,10 @@ impl Clipboard for SystemClipboard {
 /// Copy the current selection without modifying the document.
 pub fn copy(state: &AppState, clipboard: &mut impl Clipboard) -> Result<()> {
   let text = ClipboardSlots::from_state(state)?.encode()?;
+  write_text(clipboard, text)
+}
+
+fn write_text(clipboard: &mut impl Clipboard, text: String) -> Result<()> {
   clipboard
     .set_text(text)
     .context("failed to write system clipboard")
@@ -147,6 +152,52 @@ pub fn read(clipboard: &mut impl Clipboard) -> Result<ClipboardSlots> {
     .get_text()
     .context("failed to read system clipboard")?;
   ClipboardSlots::decode(&text)
+}
+
+/// Copy the selection (or focused slot), then clear it as one undoable edit.
+pub fn cut(state: &mut AppState, clipboard: &mut impl Clipboard) -> Result<Option<Transaction>> {
+  let slots = ClipboardSlots::from_state(state)?;
+  let selection = state.pattern_selection();
+  let target = SlotTarget {
+    pattern_index: state.get_current_pattern_index(),
+    row_index: selection.map_or(state.focus.row_index, |s| *s.rows().start()),
+    track_index: selection.map_or(state.focus.track_index, |s| *s.tracks().start()),
+  };
+  let text = slots.encode()?;
+  // Prepare before writing, but only apply after clipboard ownership succeeds.
+  let transaction = Command::EditRectangle {
+    target,
+    slots,
+    edit: RectangleEdit::Cut,
+  }
+  .prepare(state)?;
+  write_text(clipboard, text)?;
+  if let Some(transaction) = &transaction {
+    state.apply_prepared_transaction(transaction)?;
+  }
+  Ok(transaction)
+}
+
+/// Paste at the cursor, replacing slots or mixing only nonempty source slots.
+pub fn paste(
+  state: &mut AppState,
+  clipboard: &mut impl Clipboard,
+  mix: bool,
+) -> Result<Option<Transaction>> {
+  let slots = read(clipboard)?;
+  state.execute(Command::EditRectangle {
+    target: SlotTarget {
+      pattern_index: state.get_current_pattern_index(),
+      row_index: state.focus.row_index,
+      track_index: state.focus.track_index,
+    },
+    slots,
+    edit: if mix {
+      RectangleEdit::Mix
+    } else {
+      RectangleEdit::Replace
+    },
+  })
 }
 
 #[cfg(test)]
@@ -163,6 +214,15 @@ mod tests {
     text: String,
     fail_read: bool,
     fail_write: bool,
+  }
+
+  impl TestClipboard {
+    fn with_slots(rows: Vec<Vec<Option<Slot>>>) -> Self {
+      Self {
+        text: ClipboardSlots::new(rows).unwrap().encode().unwrap(),
+        ..Default::default()
+      }
+    }
   }
 
   impl Clipboard for TestClipboard {
@@ -283,5 +343,194 @@ mod tests {
     }
     let document = json!({"format": FORMAT, "version": VERSION, "rows": [[{"Delay": 100}]]});
     assert_rejected(&document.to_string());
+  }
+
+  fn song() -> AppState {
+    let mut state: AppState = serde_json::from_str(include_str!("../../tests/test.json")).unwrap();
+    *state.sequence_focus_mut() = 0;
+    state
+  }
+
+  fn effect(value: u8) -> Option<Slot> {
+    Some(Slot::OnlyEffect(Effect::Delay(
+      TwoDigits::new(value).unwrap(),
+    )))
+  }
+
+  fn set_effect_at(state: &mut AppState, row: usize, track: usize, value: u8) {
+    state.focus.row_index = row;
+    state.focus.track_index = track;
+    state.set_focused_note_effect(Some(Effect::Delay(TwoDigits::new(value).unwrap())));
+  }
+
+  fn rectangle(state: &AppState, row: usize, track: usize) -> Vec<Vec<Option<Slot>>> {
+    (row..row + 2)
+      .map(|r| {
+        (track..track + 2)
+          .map(|t| state.get_current_pattern().get_slot(r, t))
+          .collect()
+      })
+      .collect()
+  }
+
+  #[test]
+  fn cut_copies_before_clearing_and_undoes_the_whole_reverse_selection() {
+    let mut state = song();
+    set_effect_at(&mut state, 1, 1, 37);
+    state.set_pattern_selection(PatternPosition {
+      row_index: 0,
+      track_index: 0,
+    });
+    let original = rectangle(&state, 0, 0);
+    let history_len = state.undo_history().len();
+    let mut clipboard = TestClipboard {
+      fail_write: true,
+      ..Default::default()
+    };
+
+    assert!(cut(&mut state, &mut clipboard).is_err());
+    assert_eq!(rectangle(&state, 0, 0), original);
+    assert_eq!(state.undo_history().len(), history_len);
+
+    clipboard.fail_write = false;
+    let transaction = cut(&mut state, &mut clipboard).unwrap().unwrap();
+    assert_eq!(transaction.events().count(), 2);
+    assert_eq!(read(&mut clipboard).unwrap().rows(), original);
+    assert_eq!(rectangle(&state, 0, 0), vec![vec![None; 2]; 2]);
+    assert_eq!(state.undo_history().len(), history_len + 1);
+    assert!(state.undo().unwrap());
+    assert_eq!(rectangle(&state, 0, 0), original);
+    assert!(state.redo().unwrap());
+    assert_eq!(rectangle(&state, 0, 0), vec![vec![None; 2]; 2]);
+  }
+
+  #[test]
+  fn cut_without_selection_copies_the_focused_slot_and_empty_cut_is_a_noop() {
+    let mut state = crate::state::test_state();
+    let original = state.get_current_pattern().get_slot(0, 0);
+    let mut clipboard = TestClipboard::default();
+    assert!(cut(&mut state, &mut clipboard).unwrap().is_some());
+    assert_eq!(read(&mut clipboard).unwrap().rows(), &[vec![original]]);
+    assert!(cut(&mut state, &mut clipboard).unwrap().is_none());
+    assert_eq!(read(&mut clipboard).unwrap().rows(), &[vec![None]]);
+    assert_eq!(state.undo_history().len(), 1);
+    assert!(state.undo().unwrap());
+    assert!(state.get_current_pattern().get_slot(0, 0).is_some());
+  }
+
+  #[test]
+  fn paste_modes_replace_or_skip_empty_slots_and_undo_atomically() {
+    for mix in [false, true] {
+      let mut state = song();
+      for (row, track, value) in [(2, 1, 11), (2, 2, 12), (3, 1, 13), (3, 2, 14)] {
+        set_effect_at(&mut state, row, track, value);
+      }
+      let before = rectangle(&state, 2, 1);
+      let note = state.get_current_pattern().get_slot(0, 0);
+      let source = vec![vec![note.clone(), None], vec![effect(37), None]];
+      let mut clipboard = TestClipboard::with_slots(source);
+      state.focus.row_index = 2;
+      state.focus.track_index = 1;
+      let history_len = state.undo_history().len();
+      let transaction = paste(&mut state, &mut clipboard, mix).unwrap().unwrap();
+      assert_eq!(transaction.events().count(), if mix { 2 } else { 4 });
+      let expected = vec![
+        vec![note, if mix { effect(12) } else { None }],
+        vec![effect(37), if mix { effect(14) } else { None }],
+      ];
+      assert_eq!(rectangle(&state, 2, 1), expected);
+      assert_eq!(state.undo_history().len(), history_len + 1);
+      assert!(paste(&mut state, &mut clipboard, mix).unwrap().is_none());
+      assert_eq!(state.undo_history().len(), history_len + 1);
+      assert!(state.undo().unwrap());
+      assert_eq!(rectangle(&state, 2, 1), before);
+      assert!(state.redo().unwrap());
+      assert_eq!(rectangle(&state, 2, 1), expected);
+    }
+  }
+
+  #[test]
+  fn paste_clips_rows_and_tracks_without_extending_the_pattern() {
+    // The fixture has eight rows and four tracks; exercise each boundary and both together.
+    for (row, track, count, last_row, last_track, last_value) in
+      [(7, 1, 2, 7, 2, 2), (2, 3, 2, 3, 3, 3), (7, 3, 1, 7, 3, 1)]
+    {
+      let mut state = song();
+      state.focus.row_index = row;
+      state.focus.track_index = track;
+      let source = vec![vec![effect(1), effect(2)], vec![effect(3), effect(4)]];
+      let mut clipboard = TestClipboard::with_slots(source);
+      let transaction = paste(&mut state, &mut clipboard, false).unwrap().unwrap();
+      assert_eq!(transaction.events().count(), count);
+      assert_eq!(state.get_current_pattern().get_slot(row, track), effect(1));
+      assert_eq!(
+        state.get_current_pattern().get_slot(last_row, last_track),
+        effect(last_value)
+      );
+      assert_eq!(state.get_current_pattern().num_rows.get(), 8);
+      assert!(state.get_current_pattern().tracks.len() <= 4);
+      assert!(state.undo().unwrap());
+      assert_eq!(state.get_current_pattern().get_slot(row, track), None);
+      assert!(state.redo().unwrap());
+      assert_eq!(state.get_current_pattern().get_slot(row, track), effect(1));
+    }
+  }
+
+  #[test]
+  fn no_op_and_failed_clipboard_operations_preserve_redo() {
+    let mut state = crate::state::test_state();
+    state.set_focused_note_effect(Some(Effect::Delay(TwoDigits::new(1).unwrap())));
+    assert!(state.undo().unwrap());
+    let before = state.get_current_pattern().get_slot(0, 0);
+    let mut clipboard = TestClipboard::with_slots(vec![vec![None]]);
+    clipboard.fail_write = true;
+    assert!(paste(&mut state, &mut clipboard, true).unwrap().is_none());
+    assert!(cut(&mut state, &mut clipboard).is_err());
+    assert_eq!(state.get_current_pattern().get_slot(0, 0), before);
+    assert_eq!(state.redo_history().len(), 1);
+    assert!(state.redo().unwrap());
+  }
+
+  #[test]
+  fn stale_rectangle_transaction_does_not_apply_earlier_slots() {
+    let mut state = song();
+    let slots = ClipboardSlots::new(vec![vec![effect(1), effect(2)]]).unwrap();
+    let transaction = Command::EditRectangle {
+      target: SlotTarget {
+        pattern_index: state.get_current_pattern_index(),
+        row_index: 2,
+        track_index: 0,
+      },
+      slots,
+      edit: RectangleEdit::Replace,
+    }
+    .prepare(&state)
+    .unwrap()
+    .unwrap();
+    // Make the second event stale so the first event must be rolled back.
+    set_effect_at(&mut state, 2, 1, 9);
+    let history_len = state.undo_history().len();
+
+    assert!(state.apply_transaction(&transaction).is_err());
+    assert_eq!(state.get_current_pattern().get_slot(2, 0), None);
+    assert_eq!(state.get_current_pattern().get_slot(2, 1), effect(9));
+    assert_eq!(state.undo_history().len(), history_len);
+  }
+
+  #[test]
+  fn paste_failures_leave_document_and_history_unchanged() {
+    let mut state = crate::state::test_state();
+    let before = state.get_current_pattern().get_slot(0, 0);
+    let mut clipboard = TestClipboard {
+      text: "invalid".to_owned(),
+      fail_read: true,
+      ..Default::default()
+    };
+    assert!(paste(&mut state, &mut clipboard, false).is_err());
+    clipboard.fail_read = false;
+    assert!(paste(&mut state, &mut clipboard, true).is_err());
+    assert_eq!(state.get_current_pattern().get_slot(0, 0), before);
+    assert!(state.undo_history().is_empty());
+    assert!(!state.has_unsaved_changes());
   }
 }
