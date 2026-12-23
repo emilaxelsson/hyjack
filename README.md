@@ -68,12 +68,11 @@ cargo run --bin hyjack examples/were_not_gonna_take_it.json
 You should now see a prompt that looks something like this:
 
 ```
-MIDI output:
-  0: Silent playback
-  1: Midi Through:Midi Through Port-0 14:0
-  2: Hydrogen:Hydrogen Midi-In 128:0
-Select output:
-█
+♫ MIDI output:
+  0. Silent playback
+  1. Midi Through:Midi Through Port-0 14:0
+  2. Hydrogen:Hydrogen Midi-In 128:0
+Choice: █
 ```
 
 Select the Hydrogen MIDI input option.

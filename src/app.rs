@@ -16,6 +16,7 @@ use crate::state::editor_settings::EditorSettingFocus;
 use crate::state::instruments::InstrumentIndex;
 use crate::state::pattern::{Effect, Semitone, TrackColumn};
 use crate::state::{AppState, DELETE_LAST_SONG_PATTERN_ERROR};
+use crate::terminal::TerminalSession;
 use crate::ui::common::{Component, ComponentAction, UIMode};
 use crate::ui::component::input_dialog::InputDialog;
 use crate::ui::render::pattern::scroll_cursor_into_view;
@@ -76,6 +77,14 @@ impl Banner {
       style,
       expires_at: Instant::now() + timeout,
     }
+  }
+
+  fn save_failure(path: &Path, error: &anyhow::Error) -> Banner {
+    Banner::with_timeout(
+      format!("Failure saving {}: {}", path.display(), error),
+      ERROR_BANNER_STYLE,
+      SAVE_BANNER_TIMEOUT,
+    )
   }
 
   fn is_expired(&self) -> bool {
@@ -1040,6 +1049,92 @@ mod tests {
     player.start(state, &mut SilentMidiSink, now).unwrap();
     player.stop();
     player
+  }
+
+  fn song_with_unsaved_changes() -> AppState {
+    let mut state = minimal_song();
+    state.rename_song("Changed".to_owned()).unwrap();
+    state
+  }
+
+  #[test]
+  fn quit_without_changes_does_not_prompt() {
+    let mut state = minimal_song();
+    let result = save_before_quit(&mut state, Path::new("unused.json"), |_| {
+      panic!("clean songs must not prompt")
+    })
+    .unwrap();
+    assert!(matches!(result, QuitOutcome::Quit));
+  }
+
+  #[test]
+  fn quitting_can_discard_unsaved_changes() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("song.json");
+    let mut state = song_with_unsaved_changes();
+
+    assert!(matches!(
+      save_before_quit(&mut state, &path, |choices| {
+        assert_eq!(choices, ["Save to song.json", "Don't save", "Cancel"]);
+        Ok(1)
+      })
+      .unwrap(),
+      QuitOutcome::Quit
+    ));
+    assert!(state.has_unsaved_changes());
+    assert!(!path.exists());
+  }
+
+  #[test]
+  fn quitting_can_save_unsaved_changes() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("song.json");
+    let mut state = song_with_unsaved_changes();
+
+    assert!(matches!(
+      save_before_quit(&mut state, &path, |_| Ok(0)).unwrap(),
+      QuitOutcome::Quit
+    ));
+    assert!(!state.has_unsaved_changes());
+    assert_eq!(
+      AppState::load_from_file(&path).unwrap().song_title(),
+      "Changed"
+    );
+  }
+
+  #[test]
+  fn cancelling_quit_keeps_changes_and_does_not_save() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("song.json");
+    let mut state = minimal_song();
+    state.save_to_file(&path).unwrap();
+    state.rename_song("Changed".to_owned()).unwrap();
+
+    assert!(matches!(
+      save_before_quit(&mut state, &path, |_| Ok(2)).unwrap(),
+      QuitOutcome::Cancel
+    ));
+    assert!(state.has_unsaved_changes());
+    assert_eq!(state.song_title(), "Changed");
+    assert_eq!(
+      AppState::load_from_file(&path).unwrap().song_title(),
+      "Test song"
+    );
+  }
+
+  #[test]
+  fn failed_save_before_quit_preserves_changes_and_reports_error() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut state = song_with_unsaved_changes();
+
+    let QuitOutcome::SaveFailed(banner) =
+      save_before_quit(&mut state, directory.path(), |_| Ok(0)).unwrap()
+    else {
+      panic!("failed save must prevent quitting");
+    };
+    assert!(banner.text.contains("Failure saving"));
+    assert!(state.has_unsaved_changes());
+    assert_eq!(state.song_title(), "Changed");
   }
 
   #[test]
@@ -2604,15 +2699,7 @@ fn handle_event(
         INFO_BANNER_STYLE,
         SAVE_BANNER_TIMEOUT,
       ),
-      Err(err) => Banner::with_timeout(
-        format!(
-          "Failure saving {}: {}",
-          context.song_file_path.display(),
-          err
-        ),
-        ERROR_BANNER_STYLE,
-        SAVE_BANNER_TIMEOUT,
-      ),
+      Err(err) => Banner::save_failure(context.song_file_path, &err),
     };
     return Ok(HandleEventResult {
       handled: true,
@@ -2795,17 +2882,47 @@ fn confirm_and_delete_pattern(
   Ok((ViewportSync::PatternAndSequence, None))
 }
 
+enum QuitOutcome {
+  Quit,
+  Cancel,
+  SaveFailed(Banner),
+}
+
+fn save_before_quit(
+  state: &mut AppState,
+  song_file_path: &Path,
+  choose: impl FnOnce(&[&str]) -> Result<usize>,
+) -> Result<QuitOutcome> {
+  if !state.has_unsaved_changes() {
+    return Ok(QuitOutcome::Quit);
+  }
+
+  let file_name = song_file_path
+    .file_name()
+    .unwrap_or(song_file_path.as_os_str());
+  let save_option = format!("Save to {}", file_name.display());
+  match choose(&[&save_option, "Don't save", "Cancel"])? {
+    0 => match state.save_to_file(song_file_path) {
+      Ok(()) => Ok(QuitOutcome::Quit),
+      Err(error) => Ok(QuitOutcome::SaveFailed(Banner::save_failure(
+        song_file_path,
+        &error,
+      ))),
+    },
+    1 => Ok(QuitOutcome::Quit),
+    2 => Ok(QuitOutcome::Cancel),
+    _ => anyhow::bail!("Invalid quit choice"),
+  }
+}
+
 pub fn run_app(
   terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
   song_file_path: &Path,
+  mut state: AppState,
   midi: &mut dyn MidiSink,
-  mut confirm_delete: impl FnMut(
-    &mut Terminal<CrosstermBackend<io::Stdout>>,
-    &str,
-    usize,
-  ) -> Result<bool>,
+  session: &mut TerminalSession,
+  keyboard_enhancement_supported: bool,
 ) -> Result<()> {
-  let mut state = AppState::load_from_file(song_file_path)?;
   let mut mode = UIMode::EditPattern;
   let mut dialog: Option<InputDialog<AppState>> = None;
   let mut banner: Option<Banner> = None;
@@ -2868,10 +2985,27 @@ pub fn run_app(
       };
 
       if result.quit {
-        if matches!(mode, UIMode::Player { .. }) {
+        if let UIMode::Player { previous_mode } = &mode {
           player.stop();
+          mode = (**previous_mode).clone();
         }
-        break;
+        match save_before_quit(&mut state, song_file_path, |choices| {
+          session.get_user_choice(
+            terminal,
+            keyboard_enhancement_supported,
+            "⚠️ Unsaved changes:",
+            choices,
+            1,
+            Some(0),
+          )
+        })? {
+          QuitOutcome::Quit => break,
+          QuitOutcome::Cancel => continue,
+          QuitOutcome::SaveFailed(error_banner) => {
+            banner = Some(error_banner);
+            continue;
+          }
+        }
       }
 
       let mut viewport_sync = if result.handled {
@@ -2880,10 +3014,16 @@ pub fn run_app(
         ViewportSync::None
       };
       if result.delete_pattern {
-        let (sync, error_banner) =
-          confirm_and_delete_pattern(&mut state, &mut player, |title, references| {
-            confirm_delete(terminal, title, references)
-          })?;
+        let (sync, error_banner) = confirm_and_delete_pattern(
+          &mut state,
+          &mut player,
+          |title, references| {
+            let question = format!(
+              "Delete pattern {title:?} and all {references} sequence reference(s)? This cannot be undone.\nDelete?"
+            );
+            session.get_user_confirmation(terminal, keyboard_enhancement_supported, &question)
+          },
+        )?;
         viewport_sync = sync;
         if error_banner.is_some() {
           banner = error_banner;

@@ -753,6 +753,7 @@ mod tests {
     };
     assert!(state.apply_transaction(&transaction).is_err());
     assert_eq!(state.song_title(), "Test song");
+    assert!(!state.has_unsaved_changes());
   }
 
   #[test]
@@ -1048,7 +1049,9 @@ mod tests {
         .is_err()
     );
     let mut replay: AppState = serde_json::from_str(&snapshot).unwrap();
+    assert!(!replay.has_unsaved_changes());
     replay.apply_transaction(&transaction).unwrap();
+    assert!(replay.has_unsaved_changes());
     assert_eq!(replay.patterns, state.patterns);
     assert_eq!(replay.sequence.titles, state.sequence.titles);
   }

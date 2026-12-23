@@ -1,6 +1,6 @@
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
-use std::io::{self, Write};
+use std::io;
 use std::num::NonZeroU8;
 use std::time::{Duration, Instant};
 
@@ -9,6 +9,7 @@ use midir::{MidiOutput, MidiOutputConnection};
 
 use crate::state::AppState;
 use crate::state::pattern::{Effect, Note, Pattern, Slot, midi_pitch_from_octave};
+use crate::terminal::prompt_choice;
 
 const MIDI_CHANNEL: u8 = 0;
 pub const MIDI_PROGRAM_CHANGE: u8 = 0xc0;
@@ -72,28 +73,26 @@ pub fn select_midi_sink() -> Result<Box<dyn MidiSink>> {
     return Ok(Box::new(SilentMidiSink));
   }
 
-  println!("MIDI output:");
-  println!("  0: Silent playback");
-  for (index, port) in ports.iter().enumerate() {
-    println!("  {}: {}", index + 1, midi_output.port_name(port)?);
+  let mut choices = vec!["Silent playback".to_owned()];
+  for port in &ports {
+    choices.push(midi_output.port_name(port)?);
   }
-
-  loop {
-    print!("Select output: ");
-    io::stdout().flush()?;
-    let mut selection = String::new();
-    io::stdin().read_line(&mut selection)?;
-    match selection.trim().parse::<usize>() {
-      Ok(0) => return Ok(Box::new(SilentMidiSink)),
-      Ok(index) if index <= ports.len() => {
-        let connection = midi_output
-          .connect(&ports[index - 1], "Hyjack output")
-          .map_err(|_| anyhow::anyhow!("Could not connect to MIDI output"))?;
-        return Ok(Box::new(SystemMidiSink(connection)));
-      }
-      _ => println!("Enter a number from 0 to {}.", ports.len()),
-    }
+  let choices: Vec<&str> = choices.iter().map(String::as_str).collect();
+  let selection = prompt_choice(
+    &mut io::stdin().lock(),
+    &mut io::stdout(),
+    "♫ MIDI output:",
+    &choices,
+    0,
+    None,
+  )?;
+  if selection == 0 {
+    return Ok(Box::new(SilentMidiSink));
   }
+  let connection = midi_output
+    .connect(&ports[selection - 1], "Hyjack output")
+    .map_err(|_| anyhow::anyhow!("Could not connect to MIDI output"))?;
+  Ok(Box::new(SystemMidiSink(connection)))
 }
 
 pub struct Playback {
