@@ -241,6 +241,42 @@ pub struct Focus {
   pub track_column: TrackColumn,
 }
 
+/// A slot coordinate; selection always includes every field in a track.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PatternPosition {
+  pub row_index: usize,
+  pub track_index: usize,
+}
+
+impl From<&Focus> for PatternPosition {
+  fn from(focus: &Focus) -> Self {
+    Self {
+      row_index: focus.row_index,
+      track_index: focus.track_index,
+    }
+  }
+}
+
+/// Inclusive selection endpoints within one sequence entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PatternSelection {
+  pub anchor: PatternPosition,
+  pub cursor: PatternPosition,
+  pub sequence_index: usize,
+}
+
+impl PatternSelection {
+  pub fn rows(&self) -> std::ops::RangeInclusive<usize> {
+    self.anchor.row_index.min(self.cursor.row_index)
+      ..=self.anchor.row_index.max(self.cursor.row_index)
+  }
+
+  pub fn tracks(&self) -> std::ops::RangeInclusive<usize> {
+    self.anchor.track_index.min(self.cursor.track_index)
+      ..=self.anchor.track_index.max(self.cursor.track_index)
+  }
+}
+
 impl Default for Focus {
   fn default() -> Self {
     Self {

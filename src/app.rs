@@ -14,7 +14,7 @@ use crate::player::{MidiSink, Player};
 use crate::state::edit::{Event as EditEvent, SequenceEdit};
 use crate::state::editor_settings::EditorSettingFocus;
 use crate::state::instruments::InstrumentIndex;
-use crate::state::pattern::{Effect, Semitone, TrackColumn};
+use crate::state::pattern::{Effect, PatternPosition, Semitone, TrackColumn};
 use crate::state::{AppState, DELETE_LAST_SONG_PATTERN_ERROR};
 use crate::terminal::TerminalSession;
 use crate::ui::common::{Component, ComponentAction, UIMode};
@@ -132,11 +132,48 @@ fn can_type_note(modifiers: KeyModifiers) -> bool {
     && !modifiers.contains(KeyModifiers::SUPER)
 }
 
+fn is_sequence_navigation(code: KeyCode) -> bool {
+  matches!(
+    code,
+    KeyCode::Up
+      | KeyCode::Down
+      | KeyCode::PageUp
+      | KeyCode::PageDown
+      | KeyCode::Home
+      | KeyCode::End
+  )
+}
+
+fn is_pattern_selection_navigation(code: KeyCode) -> bool {
+  is_sequence_navigation(code) || matches!(code, KeyCode::Left | KeyCode::Right)
+}
+
+/// Keep the original anchor while Shift navigation moves the cursor.
+fn pattern_selection_anchor(state: &mut AppState, key: KeyEvent) -> Option<PatternPosition> {
+  if key.modifiers.contains(KeyModifiers::SHIFT) && is_pattern_selection_navigation(key.code) {
+    Some(state.pattern_selection().map_or_else(
+      || PatternPosition::from(&state.focus),
+      |selection| selection.anchor,
+    ))
+  } else {
+    // Shift+Tab is previous-track navigation, not selection navigation.
+    if is_pattern_selection_navigation(key.code)
+      || matches!(key.code, KeyCode::Tab | KeyCode::BackTab)
+    {
+      state.clear_pattern_selection();
+    }
+    None
+  }
+}
+
 fn handle_edit_sequence_event(
   state: &mut AppState,
   viewports: Viewports,
   key: event::KeyEvent,
 ) -> HandleEventResult {
+  if is_sequence_navigation(key.code) {
+    state.clear_pattern_selection();
+  }
   let mut new_mode: Option<UIMode> = None;
   let mut banner: Option<Banner> = None;
   let mut dialog: Option<InputDialog<AppState>> = None;
@@ -259,11 +296,16 @@ fn handle_edit_pattern_event(
   let mut viewport_sync = ViewportSync::None;
   let mut handled = false;
   let previous_sequence_index = state.sequence().focus_index;
+  let selection_anchor = pattern_selection_anchor(state, key);
+  let selecting = selection_anchor.is_some();
 
   match key.code {
     KeyCode::Up => {
       if key.modifiers == KeyModifiers::CONTROL {
         pattern_scroll_state.scroll_up();
+      } else if selecting {
+        state.focus.to_previous_row();
+        viewport_sync = ViewportSync::Pattern;
       } else {
         state.to_previous_pattern_row();
         viewport_sync = ViewportSync::Pattern;
@@ -273,6 +315,11 @@ fn handle_edit_pattern_event(
     KeyCode::Down => {
       if key.modifiers == KeyModifiers::CONTROL {
         pattern_scroll_state.scroll_down();
+      } else if selecting {
+        if state.focus.row_index + 1 < state.get_current_pattern().num_rows.get() {
+          state.focus.row_index += 1;
+        }
+        viewport_sync = ViewportSync::Pattern;
       } else {
         state.to_next_pattern_row();
         viewport_sync = ViewportSync::Pattern;
@@ -280,17 +327,27 @@ fn handle_edit_pattern_event(
       handled = true;
     }
     KeyCode::PageUp => {
-      state.page_up_pattern();
+      if selecting {
+        state.to_first_pattern_row();
+      } else {
+        state.page_up_pattern();
+      }
       viewport_sync = ViewportSync::Pattern;
       handled = true;
     }
     KeyCode::PageDown => {
-      state.page_down_pattern();
+      if selecting {
+        state.to_last_pattern_row();
+      } else {
+        state.page_down_pattern();
+      }
       viewport_sync = ViewportSync::Pattern;
       handled = true;
     }
     KeyCode::Home => {
-      if key.modifiers == KeyModifiers::CONTROL {
+      if selecting && key.modifiers.contains(KeyModifiers::CONTROL) {
+        state.to_first_pattern_row();
+      } else if key.modifiers == KeyModifiers::CONTROL {
         state.to_first_song_row();
       } else {
         state.to_first_pattern_column();
@@ -299,7 +356,9 @@ fn handle_edit_pattern_event(
       handled = true;
     }
     KeyCode::End => {
-      if key.modifiers == KeyModifiers::CONTROL {
+      if selecting && key.modifiers.contains(KeyModifiers::CONTROL) {
+        state.to_last_pattern_row();
+      } else if key.modifiers == KeyModifiers::CONTROL {
         state.to_last_song_or_pool_row();
       } else {
         state.to_last_pattern_column();
@@ -341,6 +400,7 @@ fn handle_edit_pattern_event(
     }
     KeyCode::F(3) => {
       state.edit_focused_sequence(SequenceEdit::ClearLoop)?;
+      state.clear_pattern_selection();
       new_mode = Some(UIMode::EditSequence);
       handled = true;
     }
@@ -453,6 +513,10 @@ fn handle_edit_pattern_event(
     _ => {}
   }
 
+  if let Some(anchor) = selection_anchor {
+    state.set_pattern_selection(anchor);
+  }
+
   // Pattern navigation can cross a sequence boundary.
   if state.sequence().focus_index != previous_sequence_index {
     viewport_sync = ViewportSync::PatternAndSequence;
@@ -499,6 +563,10 @@ mod tests {
       key,
     )
     .unwrap();
+  }
+
+  fn select_with_key(state: &mut AppState, code: KeyCode) {
+    edit_pattern_key(state, KeyEvent::new(code, KeyModifiers::SHIFT));
   }
 
   fn example_effects() -> [Effect; 3] {
@@ -1734,6 +1802,154 @@ mod tests {
 
     let result = handle_edit_sequence_event(&mut state, viewports, KeyEvent::from(KeyCode::Down));
     assert_eq!(result.viewport_sync, ViewportSync::Sequence);
+  }
+
+  #[test]
+  fn shift_navigation_selects_inclusive_whole_tracks_in_both_directions() {
+    let mut state = test_state();
+    state.focus.row_index = 3;
+    state.focus.track_index = 1;
+    state.focus.track_column = TrackColumn::Velocity;
+    select_with_key(&mut state, KeyCode::Down);
+    let selection = state.pattern_selection().unwrap();
+    assert_eq!(selection.rows(), 3..=4);
+    assert_eq!(selection.tracks(), 1..=1);
+    assert_eq!(
+      selection.anchor,
+      PatternPosition {
+        row_index: 3,
+        track_index: 1
+      }
+    );
+    assert_eq!(
+      selection.cursor,
+      PatternPosition {
+        row_index: 4,
+        track_index: 1
+      }
+    );
+
+    select_with_key(&mut state, KeyCode::Right);
+    select_with_key(&mut state, KeyCode::Right);
+    assert_eq!(state.pattern_selection().unwrap().tracks(), 1..=2);
+
+    for _ in 0..3 {
+      select_with_key(&mut state, KeyCode::Up);
+    }
+    select_with_key(&mut state, KeyCode::Home);
+    let selection = state.pattern_selection().unwrap();
+    assert_eq!(selection.rows(), 1..=3);
+    assert_eq!(selection.tracks(), 0..=1);
+    assert_eq!(
+      selection.anchor,
+      PatternPosition {
+        row_index: 3,
+        track_index: 1
+      }
+    );
+  }
+
+  #[test]
+  fn pattern_selection_is_session_only_and_not_an_edit() {
+    let mut state = test_state();
+    let original = serde_json::to_value(&state).unwrap();
+    select_with_key(&mut state, KeyCode::Down);
+
+    assert!(!state.has_unsaved_changes());
+    assert!(state.undo_history().is_empty());
+    // Focus is serialized, but the session-only selection is not.
+    let mut after = serde_json::to_value(&state).unwrap();
+    after["focus"] = original["focus"].clone();
+    assert_eq!(after, original);
+    let loaded: AppState = serde_json::from_value(serde_json::to_value(&state).unwrap()).unwrap();
+    assert!(loaded.pattern_selection().is_none());
+  }
+
+  #[test]
+  fn shift_navigation_stays_within_the_current_sequence_entry() {
+    let mut state = navigation_song();
+    state.test_sequence_mut().focus_index = 2;
+    for key in [KeyCode::Up, KeyCode::PageUp] {
+      select_with_key(&mut state, key);
+      assert_eq!(
+        (state.sequence().focus_index, state.focus.row_index),
+        (2, 0)
+      );
+    }
+    for key in [KeyCode::PageDown, KeyCode::Down] {
+      select_with_key(&mut state, key);
+      assert_eq!(
+        (state.sequence().focus_index, state.focus.row_index),
+        (2, 1)
+      );
+    }
+    edit_pattern_key(
+      &mut state,
+      KeyEvent::new(KeyCode::Home, KeyModifiers::CONTROL | KeyModifiers::SHIFT),
+    );
+    assert_eq!(
+      (state.sequence().focus_index, state.focus.row_index),
+      (2, 0)
+    );
+    edit_pattern_key(
+      &mut state,
+      KeyEvent::new(KeyCode::End, KeyModifiers::CONTROL | KeyModifiers::SHIFT),
+    );
+    assert_eq!(
+      (state.sequence().focus_index, state.focus.row_index),
+      (2, 1)
+    );
+    assert_eq!(state.pattern_selection().unwrap().rows(), 0..=1);
+
+    edit_pattern_key(&mut state, KeyEvent::from(KeyCode::Down));
+    assert_eq!(
+      (state.sequence().focus_index, state.focus.row_index),
+      (3, 0)
+    );
+    assert!(state.pattern_selection().is_none());
+  }
+
+  #[test]
+  fn ordinary_navigation_and_shift_tab_clear_selection() {
+    let mut state = test_state();
+    state.focus.track_index = 2;
+    state.focus.track_column = TrackColumn::Velocity;
+    for key in [
+      KeyEvent::from(KeyCode::Left),
+      KeyEvent::from(KeyCode::PageDown),
+      KeyEvent::from(KeyCode::Tab),
+      KeyEvent::new(KeyCode::Tab, KeyModifiers::SHIFT),
+      KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT),
+    ] {
+      select_with_key(&mut state, KeyCode::Down);
+      assert!(state.pattern_selection().is_some());
+      let before = state.focus.clone();
+      edit_pattern_key(&mut state, key);
+      assert!(state.pattern_selection().is_none(), "{key:?}");
+      if key.modifiers == KeyModifiers::SHIFT {
+        assert_eq!(
+          state.focus.track_index,
+          before.track_index.saturating_sub(1)
+        );
+      }
+    }
+  }
+
+  #[test]
+  fn moving_focus_outside_pattern_navigation_invalidates_selection() {
+    let mut state = test_state();
+    select_with_key(&mut state, KeyCode::Down);
+    let viewports = Viewports {
+      sequence_height: 1,
+      pattern_size: Size::new(1, 1),
+    };
+    handle_edit_sequence_event(&mut state, viewports, KeyEvent::from(KeyCode::Down));
+    handle_edit_sequence_event(&mut state, viewports, KeyEvent::from(KeyCode::Up));
+    assert!(state.pattern_selection().is_none());
+
+    select_with_key(&mut state, KeyCode::Down);
+    state.step_rows();
+    assert!(state.pattern_selection().is_none());
   }
 
   #[test]
