@@ -24,7 +24,7 @@ use crate::ui::render::style::{ERROR_BANNER_STYLE, INFO_BANNER_STYLE};
 use crate::ui::render::{DrawState, draw_ui, scroll_focused_sequence_into_view};
 use crate::utils::TwoDigits;
 
-const SAVE_BANNER_TIMEOUT: Duration = Duration::from_millis(1400);
+const BANNER_TIMEOUT: Duration = Duration::from_millis(1400);
 const MAX_EVENT_POLL_TIMEOUT: Duration = Duration::from_millis(100);
 const HISTORY_DISPLAY_LIMIT: usize = 6;
 
@@ -87,7 +87,7 @@ impl Banner {
     Banner::with_timeout(
       format!("Failure saving {}: {}", path.display(), error),
       ERROR_BANNER_STYLE,
-      SAVE_BANNER_TIMEOUT,
+      BANNER_TIMEOUT,
     )
   }
 
@@ -163,7 +163,7 @@ fn handle_edit_sequence_event(
           banner = Some(Banner::with_timeout(
             reason.to_string(),
             ERROR_BANNER_STYLE,
-            SAVE_BANNER_TIMEOUT,
+            BANNER_TIMEOUT,
           ));
         }
       } else {
@@ -221,7 +221,7 @@ fn handle_edit_sequence_event(
         banner = Some(Banner::with_timeout(
           reason.to_string(),
           ERROR_BANNER_STYLE,
-          SAVE_BANNER_TIMEOUT,
+          BANNER_TIMEOUT,
         ));
       }
     }
@@ -479,6 +479,7 @@ mod tests {
   use crate::state::instruments::{InstrumentMetadata, InstrumentName, Instruments};
   use crate::state::minimal_song;
   use crate::state::pattern::{Effect, Note, Octave, Slot, Track, TrackColumn, Velocity};
+  use crate::utils::NonEmptyExt;
 
   struct RecordingMidiSink(Vec<Vec<u8>>);
 
@@ -1351,7 +1352,7 @@ mod tests {
   }
 
   #[test]
-  fn history_traversal_clamps_rows_when_sequence_position_changes_pattern() {
+  fn history_traversal_follows_moved_sequence_entry() {
     let mut state = crate::state::test_state();
     state.insert_new_pattern();
     state.edit_focused_sequence(SequenceEdit::MoveUp).unwrap();
@@ -1373,10 +1374,55 @@ mod tests {
       )
       .unwrap()
     );
-    assert_eq!(state.sequence().focus_index, 0);
-    assert_eq!(state.focus.row_index, 0);
+    assert_eq!(state.sequence().focus_index, 1);
+    assert_eq!(state.focus.row_index, 15);
     assert_eq!(player.state().row_index, 0);
-    assert_eq!(pattern_scroll.offset().y, 0);
+    assert_eq!(pattern_scroll.offset().y, 14);
+  }
+
+  #[test]
+  fn history_slot_navigation_scrolls_to_original_occurrence_and_track() {
+    let mut state = minimal_song();
+    state.test_track_titles_mut().push("Bass".to_owned());
+    state.insert_new_pattern();
+    state
+      .edit_focused_sequence(SequenceEdit::Duplicate)
+      .unwrap();
+    state.focus.row_index = 15;
+    state.focus.track_index = 1;
+    state.set_focused_note_effect(Some(Effect::Delay(TwoDigits::new(1).unwrap())));
+    *state.sequence_focus_mut() = 0;
+    state.focus.row_index = 0;
+    state.focus.track_index = 0;
+    let mut player = Player::default();
+    let mut sequence_scroll = ScrollViewState::default();
+    let mut pattern_scroll = ScrollViewState::default();
+    assert!(
+      traverse_history(
+        HistoryDirection::Undo,
+        &mut state,
+        &mut player,
+        &mut sequence_scroll,
+        &mut pattern_scroll,
+        (1, Size::new(8, 2)),
+      )
+      .unwrap()
+    );
+    assert_eq!(
+      (
+        state.sequence().focus_index,
+        state.focus.row_index,
+        state.focus.track_index
+      ),
+      (2, 15, 1)
+    );
+    assert_eq!(sequence_scroll.offset().y, 2);
+    assert!(pattern_scroll.offset().y <= 15 && pattern_scroll.offset().y + 2 > 15);
+    assert!(pattern_scroll.offset().x > 0);
+    assert_eq!(
+      (player.state().sequence_index, player.state().row_index),
+      (0, 0)
+    );
   }
 
   #[test]
@@ -2755,6 +2801,7 @@ mod tests {
       let mut harness = HistoryHarness::new(song_with_unsaved_changes(), Player::default());
       let (result, show) = harness.dispatch(&mode, undo_shortcut()).unwrap();
       assert!(result.handled && !show);
+      assert_eq!(result.banner.unwrap().text, "Undo: Rename song");
       assert_eq!(harness.state.song_title(), "Test song");
       for ch in ['z', 'Z'] {
         let (result, show) = harness
@@ -2778,6 +2825,136 @@ mod tests {
       assert!(result.handled && !show);
       assert_eq!(harness.state.song_title(), "Changed");
     }
+  }
+
+  #[test]
+  fn history_shortcuts_warn_when_slot_occurrence_is_ambiguous() {
+    let mut state = minimal_song();
+    state.test_sequence_mut().duplicate_focused_title();
+    state
+      .execute(Command::EditSlot {
+        target: SlotTarget {
+          pattern_index: 0,
+          row_index: 0,
+          track_index: 0,
+        },
+        edit: SlotEdit::SetEffect(Some(Effect::Delay(TwoDigits::new(1).unwrap()))),
+      })
+      .unwrap()
+      .unwrap();
+    let mut harness = HistoryHarness::new(state, Player::default());
+    for (key, message, effect_present) in [
+      (undo_shortcut(), "Undo: Set effect", false),
+      (
+        KeyEvent::new(KeyCode::Char('y'), KeyModifiers::CONTROL),
+        "Redo: Set effect",
+        true,
+      ),
+    ] {
+      let (result, _) = harness.dispatch(&UIMode::EditPattern, key).unwrap();
+      let banner = result
+        .banner
+        .expect("ambiguous location must show a banner");
+      assert_eq!(banner.text, message);
+      assert_eq!(banner.style, INFO_BANNER_STYLE);
+      assert_eq!(harness.state.sequence().focus_index, 1);
+      assert_eq!(
+        harness.state.get_current_pattern().get_slot(0, 0).is_some(),
+        effect_present
+      );
+    }
+  }
+
+  #[test]
+  fn history_shortcuts_warn_for_save_normalization() {
+    let mut state = layered_navigation_song();
+    let directory = tempfile::tempdir().unwrap();
+    state
+      .save_to_file(&directory.path().join("song.json"))
+      .unwrap();
+    assert_eq!(
+      state.patterns()[0].get_note(0, 0).unwrap().velocity,
+      Velocity(60)
+    );
+    *state.sequence_focus_mut() = 2;
+    state.focus.row_index = 1;
+    let mut harness = HistoryHarness::new(state, Player::default());
+    for (key, message, velocity) in [
+      (undo_shortcut(), "Undo: Normalize velocities", 70),
+      (
+        KeyEvent::new(KeyCode::Char('y'), KeyModifiers::CONTROL),
+        "Redo: Normalize velocities",
+        60,
+      ),
+    ] {
+      let (result, _) = harness.dispatch(&UIMode::EditPattern, key).unwrap();
+      assert_eq!(result.banner.unwrap().text, message);
+      assert_eq!(
+        (
+          harness.state.sequence().focus_index,
+          harness.state.focus.row_index
+        ),
+        (2, 1)
+      );
+      assert_eq!(
+        harness.state.patterns()[0].get_note(0, 0).unwrap().velocity,
+        Velocity(velocity)
+      );
+    }
+  }
+
+  #[test]
+  fn history_shortcuts_warn_for_ambiguous_externally_applied_slot_edit() {
+    let mut source = minimal_song();
+    source.test_sequence_mut().duplicate_focused_title();
+    source.set_focused_note_effect(Some(Effect::Delay(TwoDigits::new(1).unwrap())));
+    let transaction = source.undo_history().last().unwrap().clone();
+    let mut state = minimal_song();
+    state.test_sequence_mut().duplicate_focused_title();
+    state.apply_transaction(&transaction).unwrap();
+    let mut harness = HistoryHarness::new(state, Player::default());
+    let (result, _) = harness
+      .dispatch(&UIMode::EditPattern, undo_shortcut())
+      .unwrap();
+    assert_eq!(result.banner.unwrap().text, "Undo: Set effect");
+    assert_eq!(harness.state.sequence().focus_index, 1);
+  }
+
+  #[test]
+  fn history_shortcut_warns_if_recorded_slot_location_no_longer_matches() {
+    let mut state = minimal_song();
+    state.insert_new_pattern();
+    state.set_focused_note_effect(Some(Effect::Delay(TwoDigits::new(1).unwrap())));
+    state.test_sequence_mut().titles.swap(0, 1);
+    let mut harness = HistoryHarness::new(state, Player::default());
+    let (result, _) = harness
+      .dispatch(&UIMode::EditPattern, undo_shortcut())
+      .unwrap();
+    assert_eq!(result.banner.unwrap().text, "Undo: Set effect");
+    assert_eq!(harness.state.sequence().focus_index, 1);
+  }
+
+  #[test]
+  fn history_shortcuts_do_not_warn_for_known_or_empty_history() {
+    let mut state = minimal_song();
+    state.set_focused_note_effect(Some(Effect::Delay(TwoDigits::new(1).unwrap())));
+    let mut harness = HistoryHarness::new(state, Player::default());
+    assert!(
+      harness
+        .dispatch(&UIMode::EditPattern, undo_shortcut())
+        .unwrap()
+        .0
+        .banner
+        .is_none()
+    );
+    assert!(
+      harness
+        .dispatch(&UIMode::EditPattern, undo_shortcut())
+        .unwrap()
+        .0
+        .banner
+        .is_none()
+    );
   }
 
   #[test]
@@ -3175,9 +3352,9 @@ fn handle_history_shortcut(
   key: KeyEvent,
   state: &mut AppState,
   context: &mut EventContext<'_>,
-) -> Result<bool> {
+) -> Result<Option<HandleEventResult>> {
   if matches!(mode, UIMode::Player { .. }) {
-    return Ok(false);
+    return Ok(None);
   }
 
   let direction = match (key.code, key.modifiers) {
@@ -3187,11 +3364,14 @@ fn handle_history_shortcut(
       if modifiers == KeyModifiers::CONTROL | KeyModifiers::SHIFT =>
     {
       context.show_history = true;
-      return Ok(true);
+      return Ok(Some(HandleEventResult {
+        handled: true,
+        ..Default::default()
+      }));
     }
-    _ => return Ok(false),
+    _ => return Ok(None),
   };
-  traverse_history(
+  let changed = traverse_history(
     direction,
     state,
     context.player,
@@ -3202,7 +3382,28 @@ fn handle_history_shortcut(
       context.viewports.pattern_size,
     ),
   )?;
-  Ok(true)
+  Ok(Some(HandleEventResult {
+    handled: true,
+    banner: changed
+      .then(|| history_focus_banner(state, direction))
+      .flatten(),
+    ..Default::default()
+  }))
+}
+
+fn history_focus_banner(state: &AppState, direction: HistoryDirection) -> Option<Banner> {
+  let (transaction, action, undo) = match direction {
+    HistoryDirection::Undo => (state.redo_history().last(), "Undo", true),
+    HistoryDirection::Redo => (state.undo_history().last(), "Redo", false),
+  };
+  let transaction = transaction.expect("successful history traversal moves a transaction");
+  transaction.history_focus_unavailable(state, undo).then(|| {
+    Banner::with_timeout(
+      format!("{action}: {}", transaction.description()),
+      INFO_BANNER_STYLE,
+      BANNER_TIMEOUT,
+    )
+  })
 }
 
 fn handle_event(
@@ -3240,11 +3441,8 @@ fn handle_event(
     });
   };
 
-  if handle_history_shortcut(mode, key, state, context)? {
-    return Ok(HandleEventResult {
-      handled: true,
-      ..Default::default()
-    });
+  if let Some(result) = handle_history_shortcut(mode, key, state, context)? {
+    return Ok(result);
   }
 
   if key.code == KeyCode::Char(' ') && key.modifiers == KeyModifiers::NONE {
@@ -3280,7 +3478,7 @@ fn handle_event(
       Ok(()) => Banner::with_timeout(
         format!("Saved {}", context.song_file_path.display()),
         INFO_BANNER_STYLE,
-        SAVE_BANNER_TIMEOUT,
+        BANNER_TIMEOUT,
       ),
       Err(err) => Banner::save_failure(context.song_file_path, &err),
     };
@@ -3424,23 +3622,40 @@ pub fn traverse_history(
       )
     })
   });
+  let has_focus_target = history
+    .last()
+    .is_some_and(|transaction| transaction.has_history_focus());
+  let previous_focus = (
+    state.sequence().focus_index,
+    state.focus.row_index,
+    state.focus.track_index,
+  );
   let changed = match direction {
     HistoryDirection::Undo => state.undo()?,
     HistoryDirection::Redo => state.redo()?,
   };
-  if changed && structural {
-    player.normalize_position(state);
-    sync_viewport(
-      ViewportSync::PatternAndSequence,
-      state,
-      player,
-      sequence_scroll_state,
-      pattern_scroll_state,
-      Viewports {
-        sequence_height: viewport_sizes.0,
-        pattern_size: viewport_sizes.1,
-      },
+  if changed {
+    if structural {
+      player.normalize_position(state);
+    }
+    let focus = (
+      state.sequence().focus_index,
+      state.focus.row_index,
+      state.focus.track_index,
     );
+    if structural || has_focus_target || focus != previous_focus {
+      sync_viewport(
+        ViewportSync::PatternAndSequence,
+        state,
+        player,
+        sequence_scroll_state,
+        pattern_scroll_state,
+        Viewports {
+          sequence_height: viewport_sizes.0,
+          pattern_size: viewport_sizes.1,
+        },
+      );
+    }
   }
   Ok(changed)
 }
@@ -3540,7 +3755,7 @@ fn confirm_and_delete_pattern(
       Some(Banner::with_timeout(
         DELETE_LAST_SONG_PATTERN_ERROR.to_owned(),
         ERROR_BANNER_STYLE,
-        SAVE_BANNER_TIMEOUT,
+        BANNER_TIMEOUT,
       )),
     ));
   }

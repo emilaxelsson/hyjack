@@ -107,7 +107,24 @@ pub enum Event {
 pub struct Transaction {
   description: &'static str,
   history_context: Option<String>,
+  history_focus: Option<HistoryFocus>,
   events: NonEmpty<Event>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum HistoryPosition {
+  Sequence(usize),
+  Slot {
+    sequence_index: usize,
+    pattern_title: String,
+    target: SlotTarget,
+  },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct HistoryFocus {
+  before: HistoryPosition,
+  after: HistoryPosition,
 }
 
 impl Command {
@@ -163,6 +180,7 @@ impl Command {
         Ok(Some(Transaction {
           description,
           history_context: None,
+          history_focus: None,
           events: NonEmpty::new(Event::SongTitleChanged {
             before: state.song_title.clone(),
             after,
@@ -170,17 +188,7 @@ impl Command {
         }))
       }
       Self::EditSlot { target, edit } => prepare_slot_edit(state, target, edit, description),
-      Self::EditSequence { index, edit } => {
-        let sequence = edit_sequence(&state.sequence, index, edit)?;
-        Ok(sequence_event(&state.sequence, &sequence).map(|event| {
-          let transaction = single_event(description, event);
-          if matches!(edit, SequenceEdit::ClearLoop) {
-            transaction
-          } else {
-            transaction.with_history_context(sequence_context(state, index))
-          }
-        }))
-      }
+      Self::EditSequence { index, edit } => prepare_sequence_edit(state, index, edit, description),
       Self::RenamePattern {
         pattern_index,
         title,
@@ -199,6 +207,36 @@ impl Command {
       Self::NormalizeVelocities => Ok(prepare_velocity_normalization(state, description)),
     }
   }
+}
+
+fn prepare_sequence_edit(
+  state: &AppState,
+  index: usize,
+  edit: SequenceEdit,
+  description: &'static str,
+) -> Result<Option<Transaction>> {
+  let sequence = edit_sequence(&state.sequence, index, edit)?;
+  Ok(sequence_event(&state.sequence, &sequence).map(|event| {
+    let transaction = single_event(description, event);
+    if matches!(edit, SequenceEdit::ClearLoop) {
+      return transaction;
+    }
+
+    // Soft removal moves a unique title to the end of the pool instead of deleting it.
+    let after_index = if matches!(edit, SequenceEdit::Remove)
+      && unique_sequence_index(state, &state.sequence.titles[index]).is_some()
+    {
+      sequence.titles.len() - 1
+    } else {
+      sequence.focus_index
+    };
+    transaction
+      .with_history_context(sequence_context(state, index))
+      .with_history_focus(
+        HistoryPosition::Sequence(index),
+        HistoryPosition::Sequence(after_index),
+      )
+  }))
 }
 
 fn prepare_slot_edit(
@@ -225,23 +263,36 @@ fn prepare_slot_edit(
   if before == after {
     return Ok(None);
   }
-  Ok(Some(
-    single_event(
-      description,
-      Event::SlotChanged {
-        target,
-        pattern_title: pattern.title.clone(),
-        before,
-        after,
-      },
-    )
-    .with_history_context(format!(
-      "{} / {} / row {}",
-      pattern.title,
-      state.track_titles[target.track_index],
-      target.row_index + 1
-    )),
-  ))
+  let mut transaction = single_event(
+    description,
+    Event::SlotChanged {
+      target,
+      pattern_title: pattern.title.clone(),
+      before,
+      after,
+    },
+  )
+  .with_history_context(format!(
+    "{} / {} / row {}",
+    pattern.title,
+    state.track_titles[target.track_index],
+    target.row_index + 1
+  ));
+  if let Some(index) = unique_sequence_index(state, &pattern.title) {
+    transaction.set_slot_history_focus(index);
+  }
+  Ok(Some(transaction))
+}
+
+fn unique_sequence_index(state: &AppState, title: &str) -> Option<usize> {
+  let mut matches = state
+    .sequence
+    .titles
+    .iter()
+    .enumerate()
+    .filter(|(_, candidate)| *candidate == title);
+  let (index, _) = matches.next()?;
+  matches.next().is_none().then_some(index)
 }
 
 fn sequence_context(state: &AppState, index: usize) -> String {
@@ -291,6 +342,7 @@ fn prepare_velocity_normalization(
         "{count} {}",
         if count == 1 { "slot" } else { "slots" }
       )),
+      history_focus: None,
       events,
     }
   })
@@ -336,9 +388,12 @@ fn prepare_pattern_rename(
     after: Some(after),
   }];
   events.extend(sequence_event(&state.sequence, &sequence));
-  Ok(Some(
-    transaction(description, events).with_history_context(pattern.title.clone()),
-  ))
+  let mut transaction =
+    transaction(description, events).with_history_context(pattern.title.clone());
+  if let Some(index) = unique_sequence_index(state, &pattern.title) {
+    transaction.set_sequence_history_focus(index);
+  }
+  Ok(Some(transaction))
 }
 
 fn prepare_pattern_insertion(
@@ -392,7 +447,11 @@ fn prepare_pattern_insertion(
         after: Some(pattern),
       },
     )
-    .with_history_context(format!("after {}", sequence_context(state, sequence_index))),
+    .with_history_context(format!("after {}", sequence_context(state, sequence_index)))
+    .with_history_focus(
+      HistoryPosition::Sequence(sequence_index),
+      HistoryPosition::Sequence(sequence_index + 1),
+    ),
   ))
 }
 
@@ -421,6 +480,13 @@ fn prepare_pattern_deletion(
     .position(|pattern| pattern.title == *title)
     .ok_or_else(|| anyhow::anyhow!("Pattern not found: {title}"))?;
   let mut sequence = state.sequence.clone();
+  let after_index = state
+    .sequence
+    .titles
+    .iter()
+    .take(sequence_index)
+    .filter(|other| *other != title)
+    .count();
   let remaining_song = sequence
     .titles
     .iter()
@@ -449,7 +515,11 @@ fn prepare_pattern_deletion(
         after: None,
       },
     )
-    .with_history_context(sequence_context(state, sequence_index)),
+    .with_history_context(sequence_context(state, sequence_index))
+    .with_history_focus(
+      HistoryPosition::Sequence(sequence_index),
+      HistoryPosition::Sequence(after_index.min(sequence.titles.len() - 1)),
+    ),
   ))
 }
 
@@ -472,6 +542,7 @@ fn single_event(description: &'static str, event: Event) -> Transaction {
   Transaction {
     description,
     history_context: None,
+    history_focus: None,
     events: NonEmpty::new(event),
   }
 }
@@ -480,6 +551,7 @@ fn transaction(description: &'static str, events: Vec<Event>) -> Transaction {
   Transaction {
     description,
     history_context: None,
+    history_focus: None,
     events: NonEmpty::from_vec(events).expect("transaction must not be empty"),
   }
 }
@@ -682,6 +754,76 @@ impl Transaction {
     self
   }
 
+  fn with_history_focus(mut self, before: HistoryPosition, after: HistoryPosition) -> Self {
+    self.history_focus = Some(HistoryFocus { before, after });
+    self
+  }
+
+  pub(super) fn set_sequence_history_focus(&mut self, index: usize) {
+    self.set_unchanged_history_focus(HistoryPosition::Sequence(index));
+  }
+
+  fn set_unchanged_history_focus(&mut self, position: HistoryPosition) {
+    self.history_focus = Some(HistoryFocus {
+      before: position.clone(),
+      after: position,
+    });
+  }
+
+  pub(super) fn set_slot_history_focus(&mut self, sequence_index: usize) {
+    if let Event::SlotChanged {
+      target,
+      pattern_title,
+      ..
+    } = &self.events.head
+    {
+      self.set_unchanged_history_focus(HistoryPosition::Slot {
+        sequence_index,
+        pattern_title: pattern_title.clone(),
+        target: *target,
+      });
+    }
+  }
+
+  // UI slot edits record the focused sequence occurrence and do not use this path.
+  // A transaction applied through the public API may come from another sequence,
+  // so its saved index is unreliable. If the pattern is repeated or absent here,
+  // leave focus unchanged rather than guessing which occurrence was edited.
+  pub(super) fn reconcile_external_slot_focus(&mut self, state: &AppState) {
+    let Some(HistoryFocus {
+      before: HistoryPosition::Slot { pattern_title, .. },
+      ..
+    }) = &self.history_focus
+    else {
+      return;
+    };
+    if let Some(index) = unique_sequence_index(state, pattern_title) {
+      self.set_slot_history_focus(index);
+    } else {
+      self.history_focus = None;
+    }
+  }
+
+  pub(super) fn history_position(&self, undo: bool) -> Option<&HistoryPosition> {
+    self
+      .history_focus
+      .as_ref()
+      .map(|focus| if undo { &focus.before } else { &focus.after })
+  }
+
+  pub(crate) fn has_history_focus(&self) -> bool {
+    self.history_focus.is_some()
+  }
+
+  pub(crate) fn history_focus_unavailable(&self, state: &AppState, undo: bool) -> bool {
+    self.history_focus.is_none()
+      || matches!(
+        self.history_position(undo),
+        Some(HistoryPosition::Slot { sequence_index, pattern_title, .. })
+          if state.sequence.titles.get(*sequence_index) != Some(pattern_title)
+      )
+  }
+
   /// Describe the command that originated this transaction.
   pub fn description(&self) -> &str {
     self.description
@@ -715,6 +857,10 @@ impl Transaction {
       .collect();
     Self {
       history_context: self.history_context.clone(),
+      history_focus: self.history_focus.as_ref().map(|focus| HistoryFocus {
+        before: focus.after.clone(),
+        after: focus.before.clone(),
+      }),
       ..transaction(self.description, events)
     }
   }
@@ -1058,6 +1204,7 @@ mod tests {
     let transaction = Transaction {
       description: "Test stale transaction",
       history_context: None,
+      history_focus: None,
       events: NonEmpty::from_vec(vec![
         Event::SongTitleChanged {
           before: "Test song".to_owned(),
@@ -1183,6 +1330,7 @@ mod tests {
     let transaction = Transaction {
       description: "Test stale transaction",
       history_context: None,
+      history_focus: None,
       events: NonEmpty::from_vec(vec![
         Event::SongTitleChanged {
           before: "Test song".to_owned(),

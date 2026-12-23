@@ -13,7 +13,9 @@ use anyhow::Result;
 use nonempty::NonEmpty;
 use serde::{Deserialize, Serialize};
 
-use crate::state::edit::{Command, SequenceEdit, SlotEdit, SlotTarget, Transaction};
+use crate::state::edit::{
+  Command, HistoryPosition, SequenceEdit, SlotEdit, SlotTarget, Transaction,
+};
 use crate::state::editor_settings::EditorSettings;
 use crate::state::instruments::{InstrumentIndex, Instruments};
 use crate::state::pattern::{
@@ -306,13 +308,19 @@ impl AppState {
   pub fn execute(&mut self, command: Command) -> Result<Option<Transaction>> {
     let transaction = command.prepare(self)?;
     if let Some(transaction) = &transaction {
-      self.apply_transaction(transaction)?;
+      self.apply_prepared_transaction(transaction)?;
     }
     Ok(transaction)
   }
 
   /// Apply a prepared transaction atomically, rejecting changes based on stale state.
   pub fn apply_transaction(&mut self, transaction: &Transaction) -> Result<()> {
+    let mut history_transaction = transaction.clone();
+    history_transaction.reconcile_external_slot_focus(self);
+    self.apply_prepared_transaction(&history_transaction)
+  }
+
+  fn apply_prepared_transaction(&mut self, transaction: &Transaction) -> Result<()> {
     self.apply_transaction_without_history(transaction)?;
     self.history.undo.push(transaction.clone());
     self.history.redo.clear();
@@ -336,7 +344,9 @@ impl AppState {
     };
     let inverse = transaction.inverted();
     self.apply_transaction_without_history(&inverse)?;
-    self.history.redo.push(self.history.undo.pop().unwrap());
+    let transaction = self.history.undo.pop().unwrap();
+    self.focus_history_position(transaction.history_position(true));
+    self.history.redo.push(transaction);
     self.clamp_history_focus();
     self.reset_digit_entries();
     Ok(true)
@@ -348,6 +358,7 @@ impl AppState {
       return Ok(false);
     };
     self.apply_transaction_without_history(&transaction)?;
+    self.focus_history_position(transaction.history_position(false));
     self.history.undo.push(self.history.redo.pop().unwrap());
     self.clamp_history_focus();
     self.reset_digit_entries();
@@ -360,6 +371,24 @@ impl AppState {
       .focus_index
       .min(self.sequence.titles.len() - 1);
     self.refocus_pattern();
+  }
+
+  fn focus_history_position(&mut self, position: Option<&HistoryPosition>) {
+    match position {
+      Some(HistoryPosition::Sequence(index)) => {
+        self.sequence.focus_index = (*index).min(self.sequence.titles.len() - 1);
+      }
+      Some(HistoryPosition::Slot {
+        sequence_index,
+        pattern_title,
+        target,
+      }) if self.sequence.titles.get(*sequence_index) == Some(pattern_title) => {
+        self.sequence.focus_index = *sequence_index;
+        self.focus.row_index = target.row_index;
+        self.focus.track_index = target.track_index;
+      }
+      _ => {}
+    }
   }
 
   fn reset_digit_entries(&mut self) {
@@ -557,10 +586,14 @@ impl AppState {
   }
 
   pub fn rename_focused_pattern(&mut self, new_title: String) -> Result<()> {
-    self.execute(Command::RenamePattern {
+    let command = Command::RenamePattern {
       pattern_index: self.get_current_pattern_index(),
       title: new_title,
-    })?;
+    };
+    if let Some(mut transaction) = command.prepare(self)? {
+      transaction.set_sequence_history_focus(self.sequence.focus_index);
+      self.apply_prepared_transaction(&transaction)?;
+    }
     Ok(())
   }
 
@@ -716,9 +749,15 @@ impl AppState {
     {
       return;
     }
-    self
-      .execute(Command::EditSlot { target, edit })
-      .expect("a focused slot edit must apply to the state it was prepared from");
+    if let Some(mut transaction) = (Command::EditSlot { target, edit })
+      .prepare(self)
+      .expect("a focused slot edit must prepare from the current state")
+    {
+      transaction.set_slot_history_focus(self.sequence.focus_index);
+      self
+        .apply_prepared_transaction(&transaction)
+        .expect("a focused slot edit must apply to the state it was prepared from");
+    }
   }
 
   pub fn step_rows(&mut self) {
@@ -826,8 +865,18 @@ mod tests {
 
   #[test]
   fn history_round_trips_document_transactions_in_order() {
+    fn document_snapshot(state: &AppState) -> serde_json::Value {
+      let mut snapshot = serde_json::to_value(state).unwrap();
+      snapshot.as_object_mut().unwrap().remove("focus");
+      snapshot["sequence"]
+        .as_object_mut()
+        .unwrap()
+        .remove("focus_index");
+      snapshot
+    }
+
     let mut state = test_state();
-    let mut snapshots = vec![serde_json::to_value(&state).unwrap()];
+    let mut snapshots = vec![document_snapshot(&state)];
     let commands = [
       Command::RenameSong {
         title: "Edited".to_owned(),
@@ -852,14 +901,14 @@ mod tests {
     ];
     for command in commands {
       state.execute(command).unwrap().unwrap();
-      snapshots.push(serde_json::to_value(&state).unwrap());
+      snapshots.push(document_snapshot(&state));
     }
 
     let edit_count = snapshots.len() - 1;
     assert_eq!(state.undo_history().len(), edit_count);
     for snapshot in snapshots.iter().rev().skip(1) {
       assert!(state.undo().unwrap());
-      assert_eq!(&serde_json::to_value(&state).unwrap(), snapshot);
+      assert_eq!(&document_snapshot(&state), snapshot);
     }
     assert!(!state.undo().unwrap());
     assert_eq!(state.redo_history().len(), edit_count);
@@ -869,11 +918,185 @@ mod tests {
     );
     for snapshot in snapshots.iter().skip(1) {
       assert!(state.redo().unwrap());
-      assert_eq!(&serde_json::to_value(&state).unwrap(), snapshot);
+      assert_eq!(&document_snapshot(&state), snapshot);
     }
     assert!(!state.redo().unwrap());
     assert_eq!(state.undo_history().len(), edit_count);
     assert!(state.redo_history().is_empty());
+  }
+
+  #[test]
+  fn history_restores_the_original_occurrence_and_slot() {
+    fn focus_slot(state: &mut AppState, sequence: usize, row: usize, track: usize) {
+      state.sequence.focus_index = sequence;
+      state.focus.row_index = row;
+      state.focus.track_index = track;
+    }
+
+    fn assert_focused_slot(state: &AppState, expected: (usize, usize, usize)) {
+      assert_eq!(
+        (
+          state.sequence.focus_index,
+          state.focus.row_index,
+          state.focus.track_index
+        ),
+        expected
+      );
+    }
+
+    let mut state = test_state();
+    state.patterns[0].num_rows = std::num::NonZero::new(4).unwrap();
+    state.track_titles.push("Second track".to_owned());
+    state.sequence.titles.push("Pattern".to_owned());
+    state.sequence.end_of_song = 1;
+    focus_slot(&mut state, 1, 3, 1);
+    state.set_focused_note_effect(Some(Effect::Delay(TwoDigits::new(12).unwrap())));
+    focus_slot(&mut state, 0, 0, 0);
+    assert!(state.undo().unwrap());
+    assert_focused_slot(&state, (1, 3, 1));
+    focus_slot(&mut state, 0, 0, 0);
+    assert!(state.redo().unwrap());
+    assert_focused_slot(&state, (1, 3, 1));
+  }
+
+  #[test]
+  fn externally_targeted_slot_with_repeated_pattern_does_not_move_focus() {
+    let mut state = test_state();
+    state.patterns[0].num_rows = std::num::NonZero::new(3).unwrap();
+    state.sequence.titles.push("Pattern".to_owned());
+    state.sequence.end_of_song = 1;
+    state
+      .execute(Command::EditSlot {
+        target: SlotTarget {
+          pattern_index: 0,
+          row_index: 2,
+          track_index: 0,
+        },
+        edit: SlotEdit::SetEffect(Some(Effect::Delay(TwoDigits::new(12).unwrap()))),
+      })
+      .unwrap()
+      .unwrap();
+    state.sequence.focus_index = 1;
+    state.focus.row_index = 1;
+    assert!(state.undo().unwrap());
+    assert_eq!((state.sequence.focus_index, state.focus.row_index), (1, 1));
+    assert!(state.redo().unwrap());
+    assert_eq!((state.sequence.focus_index, state.focus.row_index), (1, 1));
+  }
+
+  #[test]
+  fn externally_replayed_slot_does_not_assume_the_original_occurrence() {
+    let mut source = test_state();
+    source.patterns[0].num_rows = std::num::NonZero::new(3).unwrap();
+    source.sequence.titles.push("Pattern".to_owned());
+    source.sequence.end_of_song = 1;
+    source.sequence.focus_index = 1;
+    source.focus.row_index = 2;
+    source.set_focused_note_effect(Some(Effect::Delay(TwoDigits::new(12).unwrap())));
+    let transaction = source.undo_history().last().unwrap().clone();
+
+    let mut destination = test_state();
+    destination.patterns[0].num_rows = std::num::NonZero::new(3).unwrap();
+    destination.sequence.titles.push("Pattern".to_owned());
+    destination.sequence.end_of_song = 1;
+    destination.focus.row_index = 1;
+    destination.apply_transaction(&transaction).unwrap();
+    destination.undo().unwrap();
+    assert_eq!(
+      (
+        destination.sequence.focus_index,
+        destination.focus.row_index
+      ),
+      (0, 1)
+    );
+    destination.redo().unwrap();
+    assert_eq!(
+      (
+        destination.sequence.focus_index,
+        destination.focus.row_index
+      ),
+      (0, 1)
+    );
+  }
+
+  #[test]
+  fn history_focus_tracks_sequence_moves_and_pattern_deletion() {
+    let mut state = test_state();
+    state.insert_new_pattern();
+    state.edit_focused_sequence(SequenceEdit::MoveUp).unwrap();
+    state.sequence.focus_index = 0;
+    state.undo().unwrap();
+    assert_eq!(
+      (
+        state.sequence.focus_index,
+        state.sequence.titles[1].as_str()
+      ),
+      (1, "New pattern")
+    );
+    state.redo().unwrap();
+    assert_eq!(
+      (
+        state.sequence.focus_index,
+        state.sequence.titles[0].as_str()
+      ),
+      (0, "New pattern")
+    );
+    state.delete_focused_pattern().unwrap();
+    assert_eq!(state.sequence.focus_index, 0);
+    state.undo().unwrap();
+    assert_eq!(
+      (
+        state.sequence.focus_index,
+        state.sequence.titles[0].as_str()
+      ),
+      (0, "New pattern")
+    );
+    state.redo().unwrap();
+    assert_eq!(
+      (
+        state.sequence.focus_index,
+        state.sequence.titles[0].as_str()
+      ),
+      (0, "Pattern")
+    );
+  }
+
+  #[test]
+  fn history_focus_tracks_insertions_and_repeated_pattern_renames() {
+    let mut state = test_state();
+    state.sequence.titles.push("Pattern".to_owned());
+    state.sequence.end_of_song = 1;
+    state.sequence.focus_index = 1;
+    state.rename_focused_pattern("Renamed".to_owned()).unwrap();
+    state.sequence.focus_index = 0;
+    state.undo().unwrap();
+    assert_eq!(
+      (
+        state.sequence.focus_index,
+        state.sequence.titles[1].as_str()
+      ),
+      (1, "Pattern")
+    );
+    state.redo().unwrap();
+    assert_eq!(
+      (
+        state.sequence.focus_index,
+        state.sequence.titles[1].as_str()
+      ),
+      (1, "Renamed")
+    );
+    state.insert_new_pattern();
+    state.sequence.focus_index = 0;
+    state.undo().unwrap();
+    assert_eq!(state.sequence.focus_index, 1);
+    state.redo().unwrap();
+    assert_eq!(
+      (
+        state.sequence.focus_index,
+        state.sequence.titles[2].as_str()
+      ),
+      (2, "New pattern")
+    );
   }
 
   #[test]
@@ -1166,6 +1389,39 @@ mod tests {
   }
 
   #[test]
+  fn history_normalization_keeps_current_focus() {
+    let mut state = sparse_layered_state();
+    let transaction = state.normalize_for_save().unwrap().unwrap();
+    assert!(transaction.history_focus_unavailable(&state, true));
+    assert!(
+      transaction
+        .inverted()
+        .history_focus_unavailable(&state, false)
+    );
+    state.sequence.focus_index = 1;
+    state.focus.row_index = 3;
+    state.focus.track_index = 1;
+    state.undo().unwrap();
+    assert_eq!(
+      (
+        state.sequence.focus_index,
+        state.focus.row_index,
+        state.focus.track_index
+      ),
+      (1, 3, 1)
+    );
+    state.redo().unwrap();
+    assert_eq!(
+      (
+        state.sequence.focus_index,
+        state.focus.row_index,
+        state.focus.track_index
+      ),
+      (1, 3, 1)
+    );
+  }
+
+  #[test]
   fn saving_snaps_notes_in_every_pattern_and_track() {
     let mut state = layered_test_state();
     let note = state.patterns[0].get_note(0, 0).unwrap();
@@ -1218,6 +1474,7 @@ mod tests {
           && normalized.velocity == Velocity(after)
       ));
     }
+
     assert_eq!(state.patterns[0].tracks.len(), 1);
     assert_eq!(state.patterns[0].tracks[0].notes.len(), 2);
     state.apply_transaction(&transaction.inverted()).unwrap();
