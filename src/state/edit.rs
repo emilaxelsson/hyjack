@@ -26,16 +26,18 @@
 //! record the focused sequence occurrence as well as the track and row, even
 //! when a pattern appears multiple times. Sequence edits record positions before
 //! and after the edit; if an entry was removed, focus moves to a nearby remaining
-//! position. A unique sequence title moved to the pool remains focusable there.
+//! position. Clipboard edits record the cursor position from which they were
+//! issued, even when that slot is unchanged. A unique sequence title moved to
+//! the pool remains focusable there.
 //!
 //! A programmatic slot edit may not identify an occurrence of a repeated pattern.
 //! Likewise, a transaction applied to another state cannot assume its saved
 //! sequence index refers to the same occurrence. Such edits use a location only
 //! when the pattern has a unique occurrence in the target state. If no location
 //! is available or its pattern no longer matches, focus is left unchanged apart
-//! from bounds clamping. Bulk and song-wide edits, including save normalization,
-//! have no single focus location. After a successful undo or redo without a usable
-//! location, the UI shows a banner (see `undo_redo_banner`).
+//! from bounds clamping. Song-wide edits, including save normalization, have no
+//! single focus location. After a successful undo or redo without a usable location,
+//! the UI shows a banner (see `undo_redo_banner`).
 
 use anyhow::{Result, ensure};
 use nonempty::NonEmpty;
@@ -956,20 +958,42 @@ impl Transaction {
     }
   }
 
+  // The cursor can differ from both the rectangle origin and every changed slot.
+  pub(super) fn set_cursor_history_focus(&mut self, state: &AppState) {
+    self.set_unchanged_history_focus(HistoryPosition::Slot {
+      sequence_index: state.sequence.focus_index,
+      pattern_title: state.get_current_pattern().title.clone(),
+      target: SlotTarget {
+        pattern_index: state.get_current_pattern_index(),
+        row_index: state.focus.row_index,
+        track_index: state.focus.track_index,
+      },
+    });
+  }
+
   // UI slot edits record the focused sequence occurrence and do not use this path.
   // A transaction applied through the public API may come from another sequence,
   // so its saved index is unreliable. If the pattern is repeated or absent here,
-  // leave focus unchanged rather than guessing which occurrence was edited.
+  // leave focus unchanged rather than guessing which occurrence was edited. Keep
+  // the saved cursor position: it need not be the first (or any) changed slot.
   pub(super) fn reconcile_external_slot_focus(&mut self, state: &AppState) {
     let Some(HistoryFocus {
-      before: HistoryPosition::Slot { pattern_title, .. },
+      before: HistoryPosition::Slot {
+        pattern_title,
+        target,
+        ..
+      },
       ..
     }) = &self.history_focus
     else {
       return;
     };
     if let Some(index) = unique_sequence_index(state, pattern_title) {
-      self.set_slot_history_focus(index);
+      self.set_unchanged_history_focus(HistoryPosition::Slot {
+        sequence_index: index,
+        pattern_title: pattern_title.clone(),
+        target: *target,
+      });
     } else {
       self.history_focus = None;
     }

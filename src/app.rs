@@ -3161,6 +3161,41 @@ mod tests {
   }
 
   #[test]
+  fn clipboard_history_shortcuts_restore_cursor_without_banner() {
+    for (character, mix) in [('x', false), ('v', false), ('V', true)] {
+      let mut state = crate::state::test_state();
+      state.test_patterns_mut()[0].num_rows = std::num::NonZero::new(2).unwrap();
+      state.test_sequence_mut().duplicate_focused_title();
+      let mut harness = HistoryHarness::new(state, Player::default());
+      harness.dispatch_pattern(clipboard_shortcut('c', false));
+      // Paste into an empty row; cut the copied note at its original row.
+      if character != 'x' {
+        harness.state.focus.row_index = 1;
+      }
+      let expected_row = harness.state.focus.row_index;
+      assert!(
+        harness
+          .dispatch_pattern(clipboard_shortcut(character, mix))
+          .banner
+          .is_none()
+      );
+      for key in [undo_shortcut(), redo_shortcut()] {
+        *harness.state.sequence_focus_mut() = 0;
+        harness.state.focus.row_index = 0;
+        let result = harness.dispatch_pattern(key);
+        assert!(result.handled && result.banner.is_none());
+        assert_eq!(
+          (
+            harness.state.sequence().focus_index,
+            harness.state.focus.row_index
+          ),
+          (1, expected_row)
+        );
+      }
+    }
+  }
+
+  #[test]
   fn clipboard_shortcuts_report_failures_without_editing() {
     let mut harness = HistoryHarness::new(crate::state::test_state(), Player::default());
     let before = harness.state.get_current_pattern().get_slot(0, 0);

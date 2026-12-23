@@ -154,6 +154,24 @@ pub fn read(clipboard: &mut (impl Clipboard + ?Sized)) -> Result<ClipboardSlots>
   ClipboardSlots::decode(&text)
 }
 
+fn prepare_clipboard_edit(
+  state: &AppState,
+  target: SlotTarget,
+  slots: ClipboardSlots,
+  edit: RectangleEdit,
+) -> Result<Option<Transaction>> {
+  let mut transaction = Command::EditRectangle {
+    target,
+    slots,
+    edit,
+  }
+  .prepare(state)?;
+  if let Some(transaction) = &mut transaction {
+    transaction.set_cursor_history_focus(state);
+  }
+  Ok(transaction)
+}
+
 /// Copy the selection (or focused slot), then clear it as one undoable edit.
 pub fn cut(
   state: &mut AppState,
@@ -168,12 +186,7 @@ pub fn cut(
   };
   let text = slots.encode()?;
   // Prepare before writing, but only apply after clipboard ownership succeeds.
-  let transaction = Command::EditRectangle {
-    target,
-    slots,
-    edit: RectangleEdit::Cut,
-  }
-  .prepare(state)?;
+  let transaction = prepare_clipboard_edit(state, target, slots, RectangleEdit::Cut)?;
   write_text(clipboard, text)?;
   if let Some(transaction) = &transaction {
     state.apply_prepared_transaction(transaction)?;
@@ -188,19 +201,25 @@ pub fn paste(
   mix: bool,
 ) -> Result<Option<Transaction>> {
   let slots = read(clipboard)?;
-  state.execute(Command::EditRectangle {
-    target: SlotTarget {
-      pattern_index: state.get_current_pattern_index(),
-      row_index: state.focus.row_index,
-      track_index: state.focus.track_index,
-    },
+  let target = SlotTarget {
+    pattern_index: state.get_current_pattern_index(),
+    row_index: state.focus.row_index,
+    track_index: state.focus.track_index,
+  };
+  let transaction = prepare_clipboard_edit(
+    state,
+    target,
     slots,
-    edit: if mix {
+    if mix {
       RectangleEdit::Mix
     } else {
       RectangleEdit::Replace
     },
-  })
+  )?;
+  if let Some(transaction) = &transaction {
+    state.apply_prepared_transaction(transaction)?;
+  }
+  Ok(transaction)
 }
 
 #[cfg(test)]
@@ -419,6 +438,108 @@ mod tests {
     assert_eq!(state.undo_history().len(), 1);
     assert!(state.undo().unwrap());
     assert!(state.get_current_pattern().get_slot(0, 0).is_some());
+  }
+
+  fn repeated_pattern_with_cursor() -> AppState {
+    let mut state = song();
+    state.test_sequence_mut().duplicate_focused_title();
+    state.focus.row_index = 1;
+    state.focus.track_index = 1;
+    state
+  }
+
+  fn assert_history_returns_to_cursor(state: &mut AppState, transaction: &Transaction) {
+    assert!(!transaction.history_focus_unavailable(state, true));
+    for undo in [true, false] {
+      // Move to the other occurrence and a different slot before each replay.
+      *state.sequence_focus_mut() = 0;
+      state.focus.row_index = 7;
+      state.focus.track_index = 3;
+      assert!(if undo {
+        state.undo().unwrap()
+      } else {
+        state.redo().unwrap()
+      });
+      assert_eq!(
+        (
+          state.sequence().focus_index,
+          state.focus.row_index,
+          state.focus.track_index
+        ),
+        (1, 1, 1)
+      );
+    }
+  }
+
+  #[test]
+  fn cut_history_restores_cursor_at_end_of_reverse_selection() {
+    let mut state = repeated_pattern_with_cursor();
+    // The cursor slot is empty; only the selection's opposite corner changes.
+    state.set_pattern_selection(PatternPosition {
+      row_index: 0,
+      track_index: 0,
+    });
+    let transaction = cut(&mut state, &mut TestClipboard::default())
+      .unwrap()
+      .unwrap();
+    assert_history_returns_to_cursor(&mut state, &transaction);
+  }
+
+  #[test]
+  fn paste_history_restores_cursor_even_when_first_slot_is_unchanged() {
+    for mix in [false, true] {
+      let mut state = repeated_pattern_with_cursor();
+      let mut clipboard = TestClipboard::with_slots(vec![vec![None, None], vec![None, effect(37)]]);
+      let transaction = paste(&mut state, &mut clipboard, mix).unwrap().unwrap();
+      assert_history_returns_to_cursor(&mut state, &transaction);
+    }
+  }
+
+  fn cut_transaction_with_unchanged_cursor() -> (AppState, Transaction) {
+    let mut source = song();
+    source.focus.row_index = 1;
+    source.focus.track_index = 1;
+    source.set_pattern_selection(PatternPosition {
+      row_index: 0,
+      track_index: 0,
+    });
+    let target = source.clone();
+    let transaction = cut(&mut source, &mut TestClipboard::default())
+      .unwrap()
+      .unwrap();
+    (target, transaction)
+  }
+
+  #[test]
+  fn external_clipboard_history_does_not_guess_repeated_occurrence() {
+    let (mut ambiguous, transaction) = cut_transaction_with_unchanged_cursor();
+    ambiguous.test_sequence_mut().duplicate_focused_title();
+    ambiguous.apply_transaction(&transaction).unwrap();
+    assert!(
+      ambiguous
+        .undo_history()
+        .last()
+        .unwrap()
+        .history_focus_unavailable(&ambiguous, true)
+    );
+  }
+
+  #[test]
+  fn external_clipboard_history_preserves_cursor_for_unique_occurrence() {
+    let (mut target, transaction) = cut_transaction_with_unchanged_cursor();
+    target.apply_transaction(&transaction).unwrap();
+    *target.sequence_focus_mut() = 1;
+    target.focus.row_index = 4;
+    target.focus.track_index = 3;
+    assert!(target.undo().unwrap());
+    assert_eq!(
+      (
+        target.sequence().focus_index,
+        target.focus.row_index,
+        target.focus.track_index
+      ),
+      (0, 1, 1)
+    );
   }
 
   #[test]
