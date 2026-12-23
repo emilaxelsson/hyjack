@@ -26,21 +26,24 @@
 //! record the focused sequence occurrence as well as the track and row, even
 //! when a pattern appears multiple times. Sequence edits record positions before
 //! and after the edit; if an entry was removed, focus moves to a nearby remaining
-//! position. A unique sequence title moved to the pool remains focusable there.
+//! position. Clipboard edits record the cursor position from which they were
+//! issued, even when that slot is unchanged. A unique sequence title moved to
+//! the pool remains focusable there.
 //!
 //! A programmatic slot edit may not identify an occurrence of a repeated pattern.
 //! Likewise, a transaction applied to another state cannot assume its saved
 //! sequence index refers to the same occurrence. Such edits use a location only
 //! when the pattern has a unique occurrence in the target state. If no location
 //! is available or its pattern no longer matches, focus is left unchanged apart
-//! from bounds clamping. Bulk and song-wide edits, including save normalization,
-//! have no single focus location. After a successful undo or redo without a usable
-//! location, the UI shows a banner (see `undo_redo_banner`).
+//! from bounds clamping. Song-wide edits, including save normalization, have no
+//! single focus location. After a successful undo or redo without a usable location,
+//! the UI shows a banner (see `undo_redo_banner`).
 
 use anyhow::{Result, ensure};
 use nonempty::NonEmpty;
 
 use super::AppState;
+use super::clipboard::ClipboardSlots;
 use super::instruments::InstrumentIndex;
 use super::name::normalize_and_validate_name;
 use super::pattern::{Effect, Note, Octave, Pattern, Semitone, Slot, Track, TrackColumn, Velocity};
@@ -104,16 +107,46 @@ pub enum SlotEdit {
   SetEffectValue(TwoDigits),
 }
 
+/// How a clipboard rectangle changes its destination slots.
+#[derive(Clone, Copy, Debug)]
+pub enum RectangleEdit {
+  Cut,
+  Replace,
+  Mix,
+}
+
 /// An edit request, resolved against the current document before it is applied.
 #[derive(Debug)]
 pub enum Command {
-  RenameSong { title: String },
-  EditSlot { target: SlotTarget, edit: SlotEdit },
-  EditSequence { index: usize, edit: SequenceEdit },
-  InsertPattern { sequence_index: usize },
-  DuplicatePattern { sequence_index: usize },
-  DeletePattern { sequence_index: usize },
-  RenamePattern { pattern_index: usize, title: String },
+  RenameSong {
+    title: String,
+  },
+  EditSlot {
+    target: SlotTarget,
+    edit: SlotEdit,
+  },
+  EditRectangle {
+    target: SlotTarget,
+    slots: ClipboardSlots,
+    edit: RectangleEdit,
+  },
+  EditSequence {
+    index: usize,
+    edit: SequenceEdit,
+  },
+  InsertPattern {
+    sequence_index: usize,
+  },
+  DuplicatePattern {
+    sequence_index: usize,
+  },
+  DeletePattern {
+    sequence_index: usize,
+  },
+  RenamePattern {
+    pattern_index: usize,
+    title: String,
+  },
   NormalizeVelocities,
 }
 
@@ -191,6 +224,11 @@ impl Command {
         SlotEdit::SetEffect(_) => "Set effect",
         SlotEdit::SetEffectValue(_) => "Set effect value",
       },
+      Self::EditRectangle { edit, .. } => match edit {
+        RectangleEdit::Cut => "Cut slots",
+        RectangleEdit::Replace => "Paste slots",
+        RectangleEdit::Mix => "Mix-paste slots",
+      },
       Self::EditSequence { edit, .. } => match edit {
         SequenceEdit::MoveUp => "Move sequence title up",
         SequenceEdit::MoveDown => "Move sequence title down",
@@ -227,6 +265,11 @@ impl Command {
         }))
       }
       Self::EditSlot { target, edit } => prepare_slot_edit(state, target, edit, description),
+      Self::EditRectangle {
+        target,
+        slots,
+        edit,
+      } => prepare_rectangle_edit(state, target, &slots, edit, description),
       Self::EditSequence { index, edit } => prepare_sequence_edit(state, index, edit, description),
       Self::RenamePattern {
         pattern_index,
@@ -246,6 +289,82 @@ impl Command {
       Self::NormalizeVelocities => Ok(prepare_velocity_normalization(state, description)),
     }
   }
+}
+
+fn pattern_for_slot_target(state: &AppState, target: SlotTarget) -> Result<&Pattern> {
+  let pattern = state
+    .patterns
+    .get(target.pattern_index)
+    .ok_or_else(|| anyhow::anyhow!("Pattern index is out of bounds"))?;
+  ensure!(
+    target.row_index < pattern.num_rows.get(),
+    "Row index is out of bounds"
+  );
+  ensure!(
+    target.track_index < state.track_titles.len(),
+    "Track index is out of bounds"
+  );
+  Ok(pattern)
+}
+
+fn slot_history_context(state: &AppState, pattern: &Pattern, target: SlotTarget) -> String {
+  format!(
+    "{} / {} / row {}",
+    pattern.title,
+    state.track_titles[target.track_index],
+    target.row_index + 1
+  )
+}
+
+fn prepare_rectangle_edit(
+  state: &AppState,
+  target: SlotTarget,
+  slots: &ClipboardSlots,
+  edit: RectangleEdit,
+  description: &'static str,
+) -> Result<Option<Transaction>> {
+  let pattern = pattern_for_slot_target(state, target)?;
+  let mut events = Vec::new();
+  // Clip against logical track titles rather than sparse pattern storage.
+  for (row_offset, row) in slots
+    .rows()
+    .iter()
+    .take(pattern.num_rows.get() - target.row_index)
+    .enumerate()
+  {
+    for (track_offset, source) in row
+      .iter()
+      .take(state.track_titles.len() - target.track_index)
+      .enumerate()
+    {
+      if matches!(edit, RectangleEdit::Mix) && source.is_none() {
+        continue;
+      }
+      let slot_target = SlotTarget {
+        row_index: target.row_index + row_offset,
+        track_index: target.track_index + track_offset,
+        ..target
+      };
+      let before = pattern.get_slot(slot_target.row_index, slot_target.track_index);
+      let after = if matches!(edit, RectangleEdit::Cut) {
+        None
+      } else {
+        source.clone()
+      };
+      if before != after {
+        events.push(Event::SlotChanged {
+          target: slot_target,
+          pattern_title: pattern.title.clone(),
+          before,
+          after,
+        });
+      }
+    }
+  }
+  Ok((!events.is_empty()).then(|| {
+    transaction(description, events)
+      .with_history_context(slot_history_context(state, pattern, target))
+  }))
 }
 
 fn prepare_sequence_edit(
@@ -284,18 +403,7 @@ fn prepare_slot_edit(
   edit: SlotEdit,
   description: &'static str,
 ) -> Result<Option<Transaction>> {
-  let pattern = state
-    .patterns
-    .get(target.pattern_index)
-    .ok_or_else(|| anyhow::anyhow!("Pattern index is out of bounds"))?;
-  ensure!(
-    target.row_index < pattern.num_rows.get(),
-    "Row index is out of bounds"
-  );
-  ensure!(
-    target.track_index < state.track_titles.len(),
-    "Track index is out of bounds"
-  );
+  let pattern = pattern_for_slot_target(state, target)?;
   let before = pattern.get_slot(target.row_index, target.track_index);
   let mut after = before.clone();
   edit.apply(&mut after, state);
@@ -311,12 +419,7 @@ fn prepare_slot_edit(
       after,
     },
   )
-  .with_history_context(format!(
-    "{} / {} / row {}",
-    pattern.title,
-    state.track_titles[target.track_index],
-    target.row_index + 1
-  ));
+  .with_history_context(slot_history_context(state, pattern, target));
   if let Some(index) = unique_sequence_index(state, &pattern.title) {
     transaction.set_slot_history_focus(index);
   }
@@ -855,20 +958,42 @@ impl Transaction {
     }
   }
 
+  // The cursor can differ from both the rectangle origin and every changed slot.
+  pub(super) fn set_cursor_history_focus(&mut self, state: &AppState) {
+    self.set_unchanged_history_focus(HistoryPosition::Slot {
+      sequence_index: state.sequence.focus_index,
+      pattern_title: state.get_current_pattern().title.clone(),
+      target: SlotTarget {
+        pattern_index: state.get_current_pattern_index(),
+        row_index: state.focus.row_index,
+        track_index: state.focus.track_index,
+      },
+    });
+  }
+
   // UI slot edits record the focused sequence occurrence and do not use this path.
   // A transaction applied through the public API may come from another sequence,
   // so its saved index is unreliable. If the pattern is repeated or absent here,
-  // leave focus unchanged rather than guessing which occurrence was edited.
+  // leave focus unchanged rather than guessing which occurrence was edited. Keep
+  // the saved cursor position: it need not be the first (or any) changed slot.
   pub(super) fn reconcile_external_slot_focus(&mut self, state: &AppState) {
     let Some(HistoryFocus {
-      before: HistoryPosition::Slot { pattern_title, .. },
+      before: HistoryPosition::Slot {
+        pattern_title,
+        target,
+        ..
+      },
       ..
     }) = &self.history_focus
     else {
       return;
     };
     if let Some(index) = unique_sequence_index(state, pattern_title) {
-      self.set_slot_history_focus(index);
+      self.set_unchanged_history_focus(HistoryPosition::Slot {
+        sequence_index: index,
+        pattern_title: pattern_title.clone(),
+        target: *target,
+      });
     } else {
       self.history_focus = None;
     }

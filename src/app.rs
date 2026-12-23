@@ -11,10 +11,11 @@ use ratatui::style::Style;
 use tui_scrollview::ScrollViewState;
 
 use crate::player::{MidiSink, Player};
+use crate::state::clipboard::{self, Clipboard, SystemClipboard};
 use crate::state::edit::{Event as EditEvent, SequenceEdit};
 use crate::state::editor_settings::EditorSettingFocus;
 use crate::state::instruments::InstrumentIndex;
-use crate::state::pattern::{Effect, Semitone, TrackColumn};
+use crate::state::pattern::{Effect, PatternPosition, Semitone, TrackColumn};
 use crate::state::{AppState, DELETE_LAST_SONG_PATTERN_ERROR};
 use crate::terminal::TerminalSession;
 use crate::ui::common::{Component, ComponentAction, UIMode};
@@ -70,8 +71,32 @@ struct EventContext<'a> {
   song_file_path: &'a Path,
   player: &'a mut Player,
   midi: &'a mut dyn MidiSink,
+  clipboard: &'a mut dyn Clipboard,
   now: Instant,
   show_history: bool,
+}
+
+/// Open on first use and retain ownership until the application exits, including on X11/Wayland.
+#[derive(Default)]
+struct SessionClipboard(Option<SystemClipboard>);
+
+impl SessionClipboard {
+  fn get(&mut self) -> Result<&mut SystemClipboard> {
+    match &mut self.0 {
+      Some(clipboard) => Ok(clipboard),
+      slot @ None => Ok(slot.insert(SystemClipboard::new()?)),
+    }
+  }
+}
+
+impl Clipboard for SessionClipboard {
+  fn get_text(&mut self) -> Result<String> {
+    self.get()?.get_text()
+  }
+
+  fn set_text(&mut self, text: String) -> Result<()> {
+    self.get()?.set_text(text)
+  }
 }
 
 impl Banner {
@@ -132,11 +157,48 @@ fn can_type_note(modifiers: KeyModifiers) -> bool {
     && !modifiers.contains(KeyModifiers::SUPER)
 }
 
+fn is_sequence_navigation(code: KeyCode) -> bool {
+  matches!(
+    code,
+    KeyCode::Up
+      | KeyCode::Down
+      | KeyCode::PageUp
+      | KeyCode::PageDown
+      | KeyCode::Home
+      | KeyCode::End
+  )
+}
+
+fn is_pattern_selection_navigation(code: KeyCode) -> bool {
+  is_sequence_navigation(code) || matches!(code, KeyCode::Left | KeyCode::Right)
+}
+
+/// Keep the original anchor while Shift navigation moves the cursor.
+fn pattern_selection_anchor(state: &mut AppState, key: KeyEvent) -> Option<PatternPosition> {
+  if key.modifiers.contains(KeyModifiers::SHIFT) && is_pattern_selection_navigation(key.code) {
+    Some(state.pattern_selection().map_or_else(
+      || PatternPosition::from(&state.focus),
+      |selection| selection.anchor,
+    ))
+  } else {
+    // Shift+Tab is previous-track navigation, not selection navigation.
+    if is_pattern_selection_navigation(key.code)
+      || matches!(key.code, KeyCode::Tab | KeyCode::BackTab)
+    {
+      state.clear_pattern_selection();
+    }
+    None
+  }
+}
+
 fn handle_edit_sequence_event(
   state: &mut AppState,
   viewports: Viewports,
   key: event::KeyEvent,
 ) -> HandleEventResult {
+  if is_sequence_navigation(key.code) {
+    state.clear_pattern_selection();
+  }
   let mut new_mode: Option<UIMode> = None;
   let mut banner: Option<Banner> = None;
   let mut dialog: Option<InputDialog<AppState>> = None;
@@ -259,11 +321,16 @@ fn handle_edit_pattern_event(
   let mut viewport_sync = ViewportSync::None;
   let mut handled = false;
   let previous_sequence_index = state.sequence().focus_index;
+  let selection_anchor = pattern_selection_anchor(state, key);
+  let selecting = selection_anchor.is_some();
 
   match key.code {
     KeyCode::Up => {
       if key.modifiers == KeyModifiers::CONTROL {
         pattern_scroll_state.scroll_up();
+      } else if selecting {
+        state.focus.to_previous_row();
+        viewport_sync = ViewportSync::Pattern;
       } else {
         state.to_previous_pattern_row();
         viewport_sync = ViewportSync::Pattern;
@@ -273,6 +340,11 @@ fn handle_edit_pattern_event(
     KeyCode::Down => {
       if key.modifiers == KeyModifiers::CONTROL {
         pattern_scroll_state.scroll_down();
+      } else if selecting {
+        if state.focus.row_index + 1 < state.get_current_pattern().num_rows.get() {
+          state.focus.row_index += 1;
+        }
+        viewport_sync = ViewportSync::Pattern;
       } else {
         state.to_next_pattern_row();
         viewport_sync = ViewportSync::Pattern;
@@ -280,17 +352,27 @@ fn handle_edit_pattern_event(
       handled = true;
     }
     KeyCode::PageUp => {
-      state.page_up_pattern();
+      if selecting {
+        state.to_first_pattern_row();
+      } else {
+        state.page_up_pattern();
+      }
       viewport_sync = ViewportSync::Pattern;
       handled = true;
     }
     KeyCode::PageDown => {
-      state.page_down_pattern();
+      if selecting {
+        state.to_last_pattern_row();
+      } else {
+        state.page_down_pattern();
+      }
       viewport_sync = ViewportSync::Pattern;
       handled = true;
     }
     KeyCode::Home => {
-      if key.modifiers == KeyModifiers::CONTROL {
+      if selecting && key.modifiers.contains(KeyModifiers::CONTROL) {
+        state.to_first_pattern_row();
+      } else if key.modifiers == KeyModifiers::CONTROL {
         state.to_first_song_row();
       } else {
         state.to_first_pattern_column();
@@ -299,7 +381,9 @@ fn handle_edit_pattern_event(
       handled = true;
     }
     KeyCode::End => {
-      if key.modifiers == KeyModifiers::CONTROL {
+      if selecting && key.modifiers.contains(KeyModifiers::CONTROL) {
+        state.to_last_pattern_row();
+      } else if key.modifiers == KeyModifiers::CONTROL {
         state.to_last_song_or_pool_row();
       } else {
         state.to_last_pattern_column();
@@ -341,6 +425,7 @@ fn handle_edit_pattern_event(
     }
     KeyCode::F(3) => {
       state.edit_focused_sequence(SequenceEdit::ClearLoop)?;
+      state.clear_pattern_selection();
       new_mode = Some(UIMode::EditSequence);
       handled = true;
     }
@@ -453,6 +538,10 @@ fn handle_edit_pattern_event(
     _ => {}
   }
 
+  if let Some(anchor) = selection_anchor {
+    state.set_pattern_selection(anchor);
+  }
+
   // Pattern navigation can cross a sequence boundary.
   if state.sequence().focus_index != previous_sequence_index {
     viewport_sync = ViewportSync::PatternAndSequence;
@@ -481,6 +570,30 @@ mod tests {
   use crate::state::pattern::{Effect, Note, Octave, Slot, Track, TrackColumn, Velocity};
   use crate::utils::NonEmptyExt;
 
+  #[derive(Default)]
+  struct TestClipboard {
+    text: String,
+    fail_read: bool,
+    fail_write: bool,
+    reads: usize,
+    writes: usize,
+  }
+
+  impl Clipboard for TestClipboard {
+    fn get_text(&mut self) -> Result<String> {
+      self.reads += 1;
+      anyhow::ensure!(!self.fail_read, "test read failure");
+      Ok(self.text.clone())
+    }
+
+    fn set_text(&mut self, text: String) -> Result<()> {
+      self.writes += 1;
+      anyhow::ensure!(!self.fail_write, "test write failure");
+      self.text = text;
+      Ok(())
+    }
+  }
+
   struct RecordingMidiSink(Vec<Vec<u8>>);
 
   impl MidiSink for RecordingMidiSink {
@@ -499,6 +612,10 @@ mod tests {
       key,
     )
     .unwrap();
+  }
+
+  fn select_with_key(state: &mut AppState, code: KeyCode) {
+    edit_pattern_key(state, KeyEvent::new(code, KeyModifiers::SHIFT));
   }
 
   fn example_effects() -> [Effect; 3] {
@@ -556,6 +673,7 @@ mod tests {
       song_file_path,
       player,
       midi,
+      clipboard: &mut TestClipboard::default(),
       now,
       show_history: false,
     };
@@ -1050,6 +1168,7 @@ mod tests {
       song_file_path: Path::new("test.json"),
       player,
       midi: &mut midi,
+      clipboard: &mut TestClipboard::default(),
       now: Instant::now(),
       show_history: false,
     };
@@ -1734,6 +1853,154 @@ mod tests {
 
     let result = handle_edit_sequence_event(&mut state, viewports, KeyEvent::from(KeyCode::Down));
     assert_eq!(result.viewport_sync, ViewportSync::Sequence);
+  }
+
+  #[test]
+  fn shift_navigation_selects_inclusive_whole_tracks_in_both_directions() {
+    let mut state = test_state();
+    state.focus.row_index = 3;
+    state.focus.track_index = 1;
+    state.focus.track_column = TrackColumn::Velocity;
+    select_with_key(&mut state, KeyCode::Down);
+    let selection = state.pattern_selection().unwrap();
+    assert_eq!(selection.rows(), 3..=4);
+    assert_eq!(selection.tracks(), 1..=1);
+    assert_eq!(
+      selection.anchor,
+      PatternPosition {
+        row_index: 3,
+        track_index: 1
+      }
+    );
+    assert_eq!(
+      selection.cursor,
+      PatternPosition {
+        row_index: 4,
+        track_index: 1
+      }
+    );
+
+    select_with_key(&mut state, KeyCode::Right);
+    select_with_key(&mut state, KeyCode::Right);
+    assert_eq!(state.pattern_selection().unwrap().tracks(), 1..=2);
+
+    for _ in 0..3 {
+      select_with_key(&mut state, KeyCode::Up);
+    }
+    select_with_key(&mut state, KeyCode::Home);
+    let selection = state.pattern_selection().unwrap();
+    assert_eq!(selection.rows(), 1..=3);
+    assert_eq!(selection.tracks(), 0..=1);
+    assert_eq!(
+      selection.anchor,
+      PatternPosition {
+        row_index: 3,
+        track_index: 1
+      }
+    );
+  }
+
+  #[test]
+  fn pattern_selection_is_session_only_and_not_an_edit() {
+    let mut state = test_state();
+    let original = serde_json::to_value(&state).unwrap();
+    select_with_key(&mut state, KeyCode::Down);
+
+    assert!(!state.has_unsaved_changes());
+    assert!(state.undo_history().is_empty());
+    // Focus is serialized, but the session-only selection is not.
+    let mut after = serde_json::to_value(&state).unwrap();
+    after["focus"] = original["focus"].clone();
+    assert_eq!(after, original);
+    let loaded: AppState = serde_json::from_value(serde_json::to_value(&state).unwrap()).unwrap();
+    assert!(loaded.pattern_selection().is_none());
+  }
+
+  #[test]
+  fn shift_navigation_stays_within_the_current_sequence_entry() {
+    let mut state = navigation_song();
+    state.test_sequence_mut().focus_index = 2;
+    for key in [KeyCode::Up, KeyCode::PageUp] {
+      select_with_key(&mut state, key);
+      assert_eq!(
+        (state.sequence().focus_index, state.focus.row_index),
+        (2, 0)
+      );
+    }
+    for key in [KeyCode::PageDown, KeyCode::Down] {
+      select_with_key(&mut state, key);
+      assert_eq!(
+        (state.sequence().focus_index, state.focus.row_index),
+        (2, 1)
+      );
+    }
+    edit_pattern_key(
+      &mut state,
+      KeyEvent::new(KeyCode::Home, KeyModifiers::CONTROL | KeyModifiers::SHIFT),
+    );
+    assert_eq!(
+      (state.sequence().focus_index, state.focus.row_index),
+      (2, 0)
+    );
+    edit_pattern_key(
+      &mut state,
+      KeyEvent::new(KeyCode::End, KeyModifiers::CONTROL | KeyModifiers::SHIFT),
+    );
+    assert_eq!(
+      (state.sequence().focus_index, state.focus.row_index),
+      (2, 1)
+    );
+    assert_eq!(state.pattern_selection().unwrap().rows(), 0..=1);
+
+    edit_pattern_key(&mut state, KeyEvent::from(KeyCode::Down));
+    assert_eq!(
+      (state.sequence().focus_index, state.focus.row_index),
+      (3, 0)
+    );
+    assert!(state.pattern_selection().is_none());
+  }
+
+  #[test]
+  fn ordinary_navigation_and_shift_tab_clear_selection() {
+    let mut state = test_state();
+    state.focus.track_index = 2;
+    state.focus.track_column = TrackColumn::Velocity;
+    for key in [
+      KeyEvent::from(KeyCode::Left),
+      KeyEvent::from(KeyCode::PageDown),
+      KeyEvent::from(KeyCode::Tab),
+      KeyEvent::new(KeyCode::Tab, KeyModifiers::SHIFT),
+      KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT),
+    ] {
+      select_with_key(&mut state, KeyCode::Down);
+      assert!(state.pattern_selection().is_some());
+      let before = state.focus.clone();
+      edit_pattern_key(&mut state, key);
+      assert!(state.pattern_selection().is_none(), "{key:?}");
+      if key.modifiers == KeyModifiers::SHIFT {
+        assert_eq!(
+          state.focus.track_index,
+          before.track_index.saturating_sub(1)
+        );
+      }
+    }
+  }
+
+  #[test]
+  fn moving_focus_outside_pattern_navigation_invalidates_selection() {
+    let mut state = test_state();
+    select_with_key(&mut state, KeyCode::Down);
+    let viewports = Viewports {
+      sequence_height: 1,
+      pattern_size: Size::new(1, 1),
+    };
+    handle_edit_sequence_event(&mut state, viewports, KeyEvent::from(KeyCode::Down));
+    handle_edit_sequence_event(&mut state, viewports, KeyEvent::from(KeyCode::Up));
+    assert!(state.pattern_selection().is_none());
+
+    select_with_key(&mut state, KeyCode::Down);
+    state.step_rows();
+    assert!(state.pattern_selection().is_none());
   }
 
   #[test]
@@ -2694,6 +2961,7 @@ mod tests {
         song_file_path: Path::new("test.json"),
         player: &mut player,
         midi: &mut midi,
+        clipboard: &mut TestClipboard::default(),
         now: Instant::now(),
         show_history: false,
       };
@@ -2711,6 +2979,7 @@ mod tests {
         song_file_path: Path::new("test.json"),
         player: &mut player,
         midi: &mut midi,
+        clipboard: &mut TestClipboard::default(),
         now: Instant::now(),
         show_history: false,
       };
@@ -2733,6 +3002,7 @@ mod tests {
     sequence_scroll: ScrollViewState,
     pattern_scroll: ScrollViewState,
     dialog: Option<InputDialog<AppState>>,
+    clipboard: TestClipboard,
   }
 
   impl HistoryHarness {
@@ -2743,6 +3013,7 @@ mod tests {
         sequence_scroll: ScrollViewState::default(),
         pattern_scroll: ScrollViewState::default(),
         dialog: None,
+        clipboard: TestClipboard::default(),
       }
     }
 
@@ -2759,6 +3030,7 @@ mod tests {
         song_file_path: Path::new("test.json"),
         player: &mut self.player,
         midi: &mut midi,
+        clipboard: &mut self.clipboard,
         now: Instant::now(),
         show_history: false,
       };
@@ -2771,6 +3043,10 @@ mod tests {
         .dispatch(&UIMode::EditPatternElement, KeyEvent::from(key))
         .unwrap()
         .0
+    }
+
+    fn dispatch_pattern(&mut self, key: KeyEvent) -> HandleEventResult {
+      self.dispatch(&UIMode::EditPattern, key).unwrap().0
     }
 
     fn assert_empty_history_banner(&mut self, mode: &UIMode, key: KeyEvent, message: &str) {
@@ -2803,6 +3079,198 @@ mod tests {
         KeyModifiers::CONTROL | KeyModifiers::SHIFT,
       ),
     ]
+  }
+
+  fn clipboard_shortcut(ch: char, shift: bool) -> KeyEvent {
+    let modifiers = if shift {
+      KeyModifiers::CONTROL | KeyModifiers::SHIFT
+    } else {
+      KeyModifiers::CONTROL
+    };
+    KeyEvent::new(KeyCode::Char(ch), modifiers)
+  }
+
+  #[test]
+  fn clipboard_shortcuts_copy_cut_and_undo_without_changing_modes() {
+    let state = crate::state::test_state();
+    let original = state.get_current_pattern().get_slot(0, 0);
+    let mut harness = HistoryHarness::new(state, Player::default());
+    let result = harness.dispatch_pattern(clipboard_shortcut('c', false));
+    assert!(result.handled && result.banner.is_none() && result.new_mode.is_none());
+    assert_eq!(harness.clipboard.writes, 1);
+    assert!(harness.state.undo_history().is_empty());
+
+    let result = harness.dispatch_pattern(clipboard_shortcut('x', false));
+    assert!(result.handled && result.banner.is_none() && result.new_mode.is_none());
+    assert_eq!(harness.state.get_current_pattern().get_slot(0, 0), None);
+    assert_eq!(harness.state.undo_history().len(), 1);
+    harness.dispatch_pattern(undo_shortcut());
+    assert_eq!(harness.state.get_current_pattern().get_slot(0, 0), original);
+  }
+
+  fn clipboard_paste_harness() -> (HistoryHarness, Option<Slot>) {
+    let mut state = navigation_song();
+    // Copy an occupied slot followed by an empty one into a pattern with both slots occupied.
+    state.focus.row_index = 1;
+    state.clear_focused_slot();
+    state.focus.row_index = 0;
+    let source = state.get_current_pattern().get_slot(0, 0);
+    let mut harness = HistoryHarness::new(state, Player::default());
+    harness.dispatch_pattern(KeyEvent::new(KeyCode::Down, KeyModifiers::SHIFT));
+    harness.dispatch_pattern(clipboard_shortcut('c', false));
+    *harness.state.sequence_focus_mut() = 1;
+    harness.state.focus.row_index = 0;
+    harness.state.clear_pattern_selection();
+    (harness, source)
+  }
+
+  fn assert_clipboard_paste(character: char, mix: bool) {
+    let (mut harness, source) = clipboard_paste_harness();
+    let before_first = harness.state.get_current_pattern().get_slot(0, 0);
+    let before_second = harness.state.get_current_pattern().get_slot(1, 0);
+    let history_len = harness.state.undo_history().len();
+    let result = harness.dispatch_pattern(clipboard_shortcut(character, mix));
+    assert!(result.handled && result.banner.is_none() && result.new_mode.is_none());
+    assert_eq!(harness.state.get_current_pattern().get_slot(0, 0), source);
+    assert_eq!(
+      harness.state.get_current_pattern().get_slot(1, 0),
+      if mix { before_second.clone() } else { None }
+    );
+    assert_eq!(harness.state.undo_history().len(), history_len + 1);
+    harness.dispatch_pattern(undo_shortcut());
+    assert_eq!(
+      harness.state.get_current_pattern().get_slot(0, 0),
+      before_first
+    );
+    assert_eq!(
+      harness.state.get_current_pattern().get_slot(1, 0),
+      before_second
+    );
+  }
+
+  #[test]
+  fn clipboard_paste_clears_destinations_for_empty_source_and_undoes_atomically() {
+    assert_clipboard_paste('v', false);
+  }
+
+  #[test]
+  fn clipboard_mix_paste_preserves_destinations_for_both_shifted_key_encodings() {
+    for character in ['v', 'V'] {
+      assert_clipboard_paste(character, true);
+    }
+  }
+
+  #[test]
+  fn clipboard_history_shortcuts_restore_cursor_without_banner() {
+    for (character, mix) in [('x', false), ('v', false), ('V', true)] {
+      let mut state = crate::state::test_state();
+      state.test_patterns_mut()[0].num_rows = std::num::NonZero::new(2).unwrap();
+      state.test_sequence_mut().duplicate_focused_title();
+      let mut harness = HistoryHarness::new(state, Player::default());
+      harness.dispatch_pattern(clipboard_shortcut('c', false));
+      // Paste into an empty row; cut the copied note at its original row.
+      if character != 'x' {
+        harness.state.focus.row_index = 1;
+      }
+      let expected_row = harness.state.focus.row_index;
+      assert!(
+        harness
+          .dispatch_pattern(clipboard_shortcut(character, mix))
+          .banner
+          .is_none()
+      );
+      for key in [undo_shortcut(), redo_shortcut()] {
+        *harness.state.sequence_focus_mut() = 0;
+        harness.state.focus.row_index = 0;
+        let result = harness.dispatch_pattern(key);
+        assert!(result.handled && result.banner.is_none());
+        assert_eq!(
+          (
+            harness.state.sequence().focus_index,
+            harness.state.focus.row_index
+          ),
+          (1, expected_row)
+        );
+      }
+    }
+  }
+
+  #[test]
+  fn clipboard_shortcuts_report_failures_without_editing() {
+    let mut harness = HistoryHarness::new(crate::state::test_state(), Player::default());
+    let before = harness.state.get_current_pattern().get_slot(0, 0);
+    harness.clipboard.fail_write = true;
+    for key in [
+      clipboard_shortcut('c', false),
+      clipboard_shortcut('x', false),
+    ] {
+      let result = harness.dispatch_pattern(key);
+      let banner = result.banner.unwrap();
+      assert_eq!(banner.style, ERROR_BANNER_STYLE);
+      assert!(banner.text.contains("test write failure"));
+    }
+    harness.clipboard.fail_read = true;
+    let result = harness.dispatch_pattern(clipboard_shortcut('v', false));
+    assert!(result.banner.unwrap().text.contains("test read failure"));
+    harness.clipboard.fail_read = false;
+    harness.clipboard.text = "invalid".to_owned();
+    let result = harness.dispatch_pattern(clipboard_shortcut('V', true));
+    assert!(
+      result
+        .banner
+        .unwrap()
+        .text
+        .contains("invalid pattern clipboard data")
+    );
+    assert_eq!(harness.state.get_current_pattern().get_slot(0, 0), before);
+    assert!(harness.state.undo_history().is_empty());
+  }
+
+  #[test]
+  fn clipboard_shortcuts_are_restricted_to_pattern_mode_and_dialogs_capture_them() {
+    let keys = [
+      clipboard_shortcut('c', false),
+      clipboard_shortcut('x', false),
+      clipboard_shortcut('v', false),
+      clipboard_shortcut('V', true),
+    ];
+    let mut harness = HistoryHarness::new(test_state(), Player::default());
+    harness.dialog = Some(pattern_title_dialog(&harness.state));
+    for key in keys {
+      harness.dispatch_pattern(key);
+    }
+    harness.dialog = None;
+    for mode in [
+      UIMode::EditPatternElement,
+      UIMode::EditSequence,
+      UIMode::EditSetting(EditorSettingFocus::Octave),
+      UIMode::Player {
+        previous_mode: Box::new(UIMode::EditPattern),
+      },
+    ] {
+      for key in keys {
+        harness.dispatch(&mode, key).unwrap();
+      }
+    }
+    assert_eq!(harness.clipboard.reads, 0);
+    assert_eq!(harness.clipboard.writes, 0);
+    assert!(harness.state.undo_history().is_empty());
+  }
+
+  #[test]
+  fn unmodified_setting_keys_still_switch_settings() {
+    let mut harness = HistoryHarness::new(test_state(), Player::default());
+    for (ch, setting) in [
+      ('z', EditorSettingFocus::Octave),
+      ('x', EditorSettingFocus::Velocity),
+      ('c', EditorSettingFocus::Step),
+      ('v', EditorSettingFocus::Instrument),
+    ] {
+      let result = harness.dispatch_pattern(KeyEvent::from(KeyCode::Char(ch)));
+      assert_eq!(result.new_mode, Some(UIMode::EditSetting(setting)));
+    }
+    assert_eq!(harness.clipboard.reads, 0);
+    assert_eq!(harness.clipboard.writes, 0);
   }
 
   fn harness_with_undo_and_redo() -> HistoryHarness {
@@ -3566,6 +4034,43 @@ fn undo_redo_banner(state: &AppState, direction: HistoryDirection) -> Option<Ban
   })
 }
 
+fn handle_clipboard_shortcut(
+  key: KeyEvent,
+  state: &mut AppState,
+  clipboard: &mut dyn Clipboard,
+) -> Option<HandleEventResult> {
+  let (operation, result) = match (key.code, key.modifiers) {
+    (KeyCode::Char('c'), KeyModifiers::CONTROL) => ("copy", clipboard::copy(state, clipboard)),
+    (KeyCode::Char('x'), KeyModifiers::CONTROL) => {
+      ("cut", clipboard::cut(state, clipboard).map(|_| ()))
+    }
+    (KeyCode::Char('v'), KeyModifiers::CONTROL) => (
+      "paste",
+      clipboard::paste(state, clipboard, false).map(|_| ()),
+    ),
+    (KeyCode::Char('v' | 'V'), modifiers)
+      if modifiers == KeyModifiers::CONTROL | KeyModifiers::SHIFT =>
+    {
+      (
+        "paste",
+        clipboard::paste(state, clipboard, true).map(|_| ()),
+      )
+    }
+    _ => return None,
+  };
+  Some(HandleEventResult {
+    handled: true,
+    banner: result.err().map(|error| {
+      Banner::with_timeout(
+        format!("Failed to {operation}: {error:#}"),
+        ERROR_BANNER_STYLE,
+        BANNER_TIMEOUT,
+      )
+    }),
+    ..Default::default()
+  })
+}
+
 fn handle_event(
   mode: &UIMode,
   event: Event,
@@ -3665,6 +4170,12 @@ fn handle_event(
       dialog: None,
       viewport_sync: ViewportSync::None,
     });
+  }
+
+  if matches!(mode, UIMode::EditPattern)
+    && let Some(result) = handle_clipboard_shortcut(key, state, context.clipboard)
+  {
+    return Ok(result);
   }
 
   match mode {
@@ -3983,6 +4494,7 @@ pub fn run_app(
   let mut dialog: Option<InputDialog<AppState>> = None;
   let mut banner: Option<Banner> = None;
   let mut player = Player::default();
+  let mut clipboard = SessionClipboard::default();
   let mut sequence_scroll_state = ScrollViewState::default();
   let mut pattern_scroll_state = ScrollViewState::default();
   let mut viewports = Viewports {
@@ -4036,6 +4548,7 @@ pub fn run_app(
           song_file_path,
           player: &mut player,
           midi,
+          clipboard: &mut clipboard,
           now: Instant::now(),
           show_history: false,
         };

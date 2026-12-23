@@ -12,7 +12,7 @@ pub struct InstrumentIndex(pub u8);
 pub struct InstrumentName(pub String);
 
 impl InstrumentIndex {
-  const MAX: u8 = 99;
+  pub const MAX: u8 = 99;
   const LARGE_STEP: u8 = 8;
 }
 

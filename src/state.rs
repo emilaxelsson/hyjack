@@ -1,3 +1,4 @@
+pub mod clipboard;
 pub mod edit;
 pub mod editor_settings;
 pub mod instruments;
@@ -19,7 +20,8 @@ use crate::state::edit::{
 use crate::state::editor_settings::EditorSettings;
 use crate::state::instruments::{InstrumentIndex, Instruments};
 use crate::state::pattern::{
-  Effect, Focus, Note, Pattern, PatternBounds, PatternDefaults, TrackColumn, Velocity,
+  Effect, Focus, Note, Pattern, PatternBounds, PatternDefaults, PatternPosition, PatternSelection,
+  TrackColumn, Velocity,
 };
 #[cfg(test)]
 use crate::state::pattern::{Octave, Semitone, Slot, Track};
@@ -61,6 +63,8 @@ pub struct AppState {
   sequence: Sequence,
   instruments: Instruments,
   pub focus: Focus,
+  #[serde(skip, default)]
+  pattern_selection: Option<PatternSelection>,
   #[serde(skip, default)]
   pub editor_settings: EditorSettings,
   #[serde(skip, default)]
@@ -151,6 +155,7 @@ impl AppState {
       },
       instruments,
       focus: Focus::default(),
+      pattern_selection: None,
       editor_settings: EditorSettings::default(),
       instrument_digit_entry: None,
       velocity_digit_entry: None,
@@ -271,6 +276,35 @@ impl AppState {
     &self.instruments
   }
 
+  /// The selection belongs to the current sequence entry and follows the pattern cursor.
+  pub fn pattern_selection(&self) -> Option<PatternSelection> {
+    self.pattern_selection.filter(|selection| {
+      selection.sequence_index == self.sequence.focus_index
+        && selection.cursor == PatternPosition::from(&self.focus)
+        && *selection.rows().end() < self.current_pattern_bounds().num_rows.get()
+        && *selection.tracks().end() < self.current_pattern_bounds().num_tracks.get()
+    })
+  }
+
+  pub fn set_pattern_selection(&mut self, anchor: PatternPosition) {
+    self.pattern_selection = Some(PatternSelection {
+      anchor,
+      cursor: PatternPosition::from(&self.focus),
+      sequence_index: self.sequence.focus_index,
+    });
+  }
+
+  pub fn clear_pattern_selection(&mut self) {
+    self.pattern_selection = None;
+  }
+
+  // Discard a selection when another operation moves the cursor or changes its bounds.
+  fn clear_stale_pattern_selection(&mut self) {
+    if self.pattern_selection().is_none() {
+      self.clear_pattern_selection();
+    }
+  }
+
   /// Change only the serialized session focus, without editing the sequence.
   pub fn sequence_focus_mut(&mut self) -> &mut usize {
     &mut self.sequence.focus_index
@@ -378,6 +412,7 @@ impl AppState {
     self.focus_history_position(transaction.history_position(true));
     self.history.redo.push(transaction);
     self.clamp_history_focus();
+    self.clear_pattern_selection();
     self.reset_digit_entries();
     Ok(true)
   }
@@ -392,6 +427,7 @@ impl AppState {
     self.focus_history_position(transaction.history_position(false));
     self.history.undo.push(self.history.redo.pop().unwrap());
     self.clamp_history_focus();
+    self.clear_pattern_selection();
     self.reset_digit_entries();
     Ok(true)
   }
@@ -478,6 +514,7 @@ impl AppState {
   /// Ensure that the pattern focus is within the bounds of the current pattern.
   pub fn refocus_pattern(&mut self) {
     self.focus.refocus(&self.current_pattern_bounds());
+    self.clear_stale_pattern_selection();
   }
 
   /// Navigate to the previous pattern row, crossing to the preceding sequence title at row zero.
@@ -807,6 +844,7 @@ impl AppState {
   pub fn step_rows(&mut self) {
     let step = self.editor_settings.step;
     self.focus.jump_rows(step, self.current_pattern_bounds());
+    self.clear_stale_pattern_selection();
   }
 }
 
@@ -846,6 +884,7 @@ pub fn test_state() -> AppState {
       track_index: 0,
       track_column: TrackColumn::Instrument,
     },
+    pattern_selection: None,
     editor_settings: EditorSettings::default(),
     instrument_digit_entry: None,
     velocity_digit_entry: None,
