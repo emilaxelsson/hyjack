@@ -70,6 +70,14 @@ pub struct AppState {
   // Sticky after an applied edit, even if later edits restore the saved contents.
   #[serde(skip, default)]
   unsaved_changes: bool,
+  #[serde(skip, default)]
+  history: History,
+}
+
+#[derive(Clone, Default)]
+struct History {
+  undo: Vec<Transaction>,
+  redo: Vec<Transaction>,
 }
 
 #[derive(Clone, Copy)]
@@ -119,6 +127,7 @@ impl AppState {
       velocity_digit_entry: None,
       effect_digit_entry: None,
       unsaved_changes: false,
+      history: History::default(),
     }
   }
 
@@ -304,12 +313,63 @@ impl AppState {
 
   /// Apply a prepared transaction atomically, rejecting changes based on stale state.
   pub fn apply_transaction(&mut self, transaction: &Transaction) -> Result<()> {
+    self.apply_transaction_without_history(transaction)?;
+    self.history.undo.push(transaction.clone());
+    self.history.redo.clear();
+    Ok(())
+  }
+
+  /// Transactions available for undo, oldest first.
+  pub fn undo_history(&self) -> &[Transaction] {
+    &self.history.undo
+  }
+
+  /// Transactions available for redo, with the next redo last.
+  pub fn redo_history(&self) -> &[Transaction] {
+    &self.history.redo
+  }
+
+  /// Undo the latest edit, returning whether an edit was undone.
+  pub fn undo(&mut self) -> Result<bool> {
+    let Some(transaction) = self.history.undo.last() else {
+      return Ok(false);
+    };
+    let inverse = transaction.inverted();
+    self.apply_transaction_without_history(&inverse)?;
+    self.history.redo.push(self.history.undo.pop().unwrap());
+    self.reset_digit_entries();
+    Ok(true)
+  }
+
+  /// Redo the latest undone edit, returning whether an edit was redone.
+  pub fn redo(&mut self) -> Result<bool> {
+    let Some(transaction) = self.history.redo.last().cloned() else {
+      return Ok(false);
+    };
+    self.apply_transaction_without_history(&transaction)?;
+    self.history.undo.push(self.history.redo.pop().unwrap());
+    self.reset_digit_entries();
+    Ok(true)
+  }
+
+  fn reset_digit_entries(&mut self) {
+    self.instrument_digit_entry = None;
+    self.velocity_digit_entry = None;
+    self.effect_digit_entry = None;
+  }
+
+  fn apply_transaction_without_history(&mut self, transaction: &Transaction) -> Result<()> {
     // A single event validates before mutating; only compound edits need a staged clone.
     if transaction.events().nth(1).is_none() {
       transaction.apply_to(self)?;
     } else {
+      // History can be large and is not modified by event replay. Exclude it from
+      // the staged clone, restoring it before replay so failures leave it intact.
+      let history = std::mem::take(&mut self.history);
       let mut staged = self.clone();
+      self.history = history;
       transaction.apply_to(&mut staged)?;
+      staged.history = std::mem::take(&mut self.history);
       *self = staged;
     }
     self.unsaved_changes = true;
@@ -698,6 +758,7 @@ pub fn test_state() -> AppState {
     velocity_digit_entry: None,
     effect_digit_entry: None,
     unsaved_changes: false,
+    history: History::default(),
   }
 }
 
@@ -751,6 +812,182 @@ mod tests {
     let loaded = AppState::load_from_file(&path).unwrap();
     std::fs::remove_file(path).unwrap();
     loaded
+  }
+
+  #[test]
+  fn history_round_trips_document_transactions_in_order() {
+    let mut state = test_state();
+    let mut snapshots = vec![serde_json::to_value(&state).unwrap()];
+    let commands = [
+      Command::RenameSong {
+        title: "Edited".to_owned(),
+      },
+      Command::EditSlot {
+        target: SlotTarget {
+          pattern_index: 0,
+          row_index: 0,
+          track_index: 0,
+        },
+        edit: SlotEdit::Clear,
+      },
+      Command::EditSequence {
+        index: 0,
+        edit: SequenceEdit::Duplicate,
+      },
+      Command::InsertPattern { sequence_index: 0 },
+      Command::RenamePattern {
+        pattern_index: 0,
+        title: "Renamed".to_owned(),
+      },
+    ];
+    for command in commands {
+      state.execute(command).unwrap().unwrap();
+      snapshots.push(serde_json::to_value(&state).unwrap());
+    }
+
+    let edit_count = snapshots.len() - 1;
+    assert_eq!(state.undo_history().len(), edit_count);
+    for snapshot in snapshots.iter().rev().skip(1) {
+      assert!(state.undo().unwrap());
+      assert_eq!(&serde_json::to_value(&state).unwrap(), snapshot);
+    }
+    assert!(!state.undo().unwrap());
+    assert_eq!(state.redo_history().len(), edit_count);
+    assert_eq!(
+      state.redo_history().last().unwrap().description(),
+      "Rename song"
+    );
+    for snapshot in snapshots.iter().skip(1) {
+      assert!(state.redo().unwrap());
+      assert_eq!(&serde_json::to_value(&state).unwrap(), snapshot);
+    }
+    assert!(!state.redo().unwrap());
+    assert_eq!(state.undo_history().len(), edit_count);
+    assert!(state.redo_history().is_empty());
+  }
+
+  #[test]
+  fn history_records_external_edits_and_branches_only_on_successful_changes() {
+    let mut state = test_state();
+    let external = Command::RenameSong {
+      title: "External".to_owned(),
+    }
+    .prepare(&state)
+    .unwrap()
+    .unwrap();
+    state.apply_transaction(&external).unwrap();
+    assert_eq!(state.undo_history(), &[external.clone()]);
+    assert!(state.undo().unwrap());
+
+    state.rename_song("Test song".to_owned()).unwrap();
+    assert!(state.rename_song("invalid@title".to_owned()).is_err());
+    assert!(state.apply_transaction(&external.inverted()).is_err());
+    assert!(state.undo_history().is_empty());
+    assert_eq!(state.redo_history(), &[external]);
+
+    state.rename_song("Branch".to_owned()).unwrap();
+    assert_eq!(state.undo_history().len(), 1);
+    assert!(state.redo_history().is_empty());
+    assert!(!state.redo().unwrap());
+  }
+
+  #[test]
+  fn failed_history_replays_leave_document_and_stacks_unchanged() {
+    let mut state = sparse_layered_state();
+    state.normalize_for_save().unwrap().unwrap();
+    let original_undo = state.undo_history().to_vec();
+    let note = state.patterns[0].get_note(0, 0).unwrap();
+    // Undo reverses the event order, so the stale first note fails after the
+    // second note has already been replayed on the staged state.
+    state.patterns[0].tracks[0].notes[0] = note_slot(&note, 0, 99);
+    let stale = serde_json::to_value(&state).unwrap();
+    assert!(state.undo().is_err());
+    assert_eq!(serde_json::to_value(&state).unwrap(), stale);
+    assert_eq!(state.undo_history(), original_undo);
+    assert!(state.redo_history().is_empty());
+
+    // Restore the normalized velocity, then make the second redo event stale.
+    state.patterns[0].tracks[0].notes[0] = note_slot(&note, 0, 60);
+    assert!(state.undo().unwrap());
+    let original_redo = state.redo_history().to_vec();
+    state.patterns[0].tracks[0].notes[1] = note_slot(&note, 0, 99);
+    let stale = serde_json::to_value(&state).unwrap();
+    assert!(state.redo().is_err());
+    assert_eq!(serde_json::to_value(&state).unwrap(), stale);
+    assert!(state.undo_history().is_empty());
+    assert_eq!(state.redo_history(), original_redo);
+  }
+
+  #[test]
+  fn history_is_session_only() {
+    let mut state = test_state();
+    state.rename_song("Edited".to_owned()).unwrap();
+    let serialized = serde_json::to_value(&state).unwrap();
+    assert!(serialized.get("history").is_none());
+    let loaded: AppState = serde_json::from_value(serialized).unwrap();
+    assert!(loaded.undo_history().is_empty());
+    assert!(loaded.redo_history().is_empty());
+
+    assert!(state.undo().unwrap());
+    let serialized = serde_json::to_value(&state).unwrap();
+    assert!(serialized.get("history").is_none());
+    let loaded: AppState = serde_json::from_value(serialized).unwrap();
+    assert!(loaded.undo_history().is_empty());
+    assert!(loaded.redo_history().is_empty());
+  }
+
+  fn enter_all_digits(state: &mut AppState, now: Instant) {
+    enter_digit(&mut state.instrument_digit_entry, 1, now);
+    enter_digit(&mut state.velocity_digit_entry, 2, now);
+    enter_digit(&mut state.effect_digit_entry, 3, now);
+  }
+
+  fn assert_digit_entries_cleared(state: &AppState) {
+    assert!(state.instrument_digit_entry.is_none());
+    assert!(state.velocity_digit_entry.is_none());
+    assert!(state.effect_digit_entry.is_none());
+  }
+
+  #[test]
+  fn history_replays_preserve_editor_state_and_clear_digit_entries() {
+    let mut state = test_state();
+    state.rename_song("Edited".to_owned()).unwrap();
+    state.focus.row_index = 42;
+    state.editor_settings.step = 3;
+    let now = Instant::now();
+    enter_all_digits(&mut state, now);
+
+    assert!(state.undo().unwrap());
+    assert_eq!(state.focus.row_index, 42);
+    assert_eq!(state.editor_settings.step, 3);
+    assert_digit_entries_cleared(&state);
+    assert!(state.has_unsaved_changes());
+
+    enter_all_digits(&mut state, now);
+    assert!(state.redo().unwrap());
+    assert_digit_entries_cleared(&state);
+    assert_eq!(state.focus.row_index, 42);
+    assert_eq!(state.editor_settings.step, 3);
+  }
+
+  #[test]
+  fn history_traversal_marks_a_saved_song_dirty() {
+    let mut state = test_state();
+    state.rename_song("Edited".to_owned()).unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    state
+      .save_to_file(&directory.path().join("song.json"))
+      .unwrap();
+    assert!(!state.has_unsaved_changes());
+    assert!(state.undo().unwrap());
+    assert!(state.has_unsaved_changes());
+
+    state
+      .save_to_file(&directory.path().join("song.json"))
+      .unwrap();
+    assert!(!state.has_unsaved_changes());
+    assert!(state.redo().unwrap());
+    assert!(state.has_unsaved_changes());
   }
 
   #[test]
