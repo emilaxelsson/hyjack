@@ -135,19 +135,19 @@ impl Clipboard for SystemClipboard {
 }
 
 /// Copy the current selection without modifying the document.
-pub fn copy(state: &AppState, clipboard: &mut impl Clipboard) -> Result<()> {
+pub fn copy(state: &AppState, clipboard: &mut (impl Clipboard + ?Sized)) -> Result<()> {
   let text = ClipboardSlots::from_state(state)?.encode()?;
   write_text(clipboard, text)
 }
 
-fn write_text(clipboard: &mut impl Clipboard, text: String) -> Result<()> {
+fn write_text(clipboard: &mut (impl Clipboard + ?Sized), text: String) -> Result<()> {
   clipboard
     .set_text(text)
     .context("failed to write system clipboard")
 }
 
 /// Read and validate all clipboard contents before any document edit is attempted.
-pub fn read(clipboard: &mut impl Clipboard) -> Result<ClipboardSlots> {
+pub fn read(clipboard: &mut (impl Clipboard + ?Sized)) -> Result<ClipboardSlots> {
   let text = clipboard
     .get_text()
     .context("failed to read system clipboard")?;
@@ -155,7 +155,10 @@ pub fn read(clipboard: &mut impl Clipboard) -> Result<ClipboardSlots> {
 }
 
 /// Copy the selection (or focused slot), then clear it as one undoable edit.
-pub fn cut(state: &mut AppState, clipboard: &mut impl Clipboard) -> Result<Option<Transaction>> {
+pub fn cut(
+  state: &mut AppState,
+  clipboard: &mut (impl Clipboard + ?Sized),
+) -> Result<Option<Transaction>> {
   let slots = ClipboardSlots::from_state(state)?;
   let selection = state.pattern_selection();
   let target = SlotTarget {
@@ -181,7 +184,7 @@ pub fn cut(state: &mut AppState, clipboard: &mut impl Clipboard) -> Result<Optio
 /// Paste at the cursor, replacing slots or mixing only nonempty source slots.
 pub fn paste(
   state: &mut AppState,
-  clipboard: &mut impl Clipboard,
+  clipboard: &mut (impl Clipboard + ?Sized),
   mix: bool,
 ) -> Result<Option<Transaction>> {
   let slots = read(clipboard)?;

@@ -48,11 +48,16 @@ It uses some keyboard shortcuts that aren't available in traditional terminals, 
 
 ### Kitty setup
 
-Hyjack works in the Kitty terminal as is. There is only one clashing keyboard mapping (i.e. a key combination that Kitty intercepts before Hyjack can see it). The clash can be resolved by disabling the mapping in Kitty when Hyjack is focused:
+Kitty intercepts some shortcuts before Hyjack can see them. Disable these mappings when Hyjack is focused:
 
 ```
 map --when-focus-on title:hyjack ctrl+shift+l no_op
+map --when-focus-on title:hyjack ctrl+shift+v no_op
+map --when-focus-on title:hyjack ctrl+y no_op
 ```
+
+(As an aside, disabling `ctrl+shift+v` would be good even if there was no shortcut clash. It prevents accidentally pasting arbitrary clipboard text into Hyjack. Pasting text amounts to pressing the corresponding keys for each character, which can lead to unintended edits.)
+
 
 
 ## Example
@@ -170,6 +175,10 @@ Instrument number, velocity and effect value can be set using the digit keys.
 
 Editing:
 
+  * Hold `Shift` while using navigation keys to select an inclusive rectangle of rows and whole tracks in the current pattern.
+  * `Ctrl+C` / `Ctrl+X` – Copy / cut the selection, or the whole slot under the cursor if nothing is selected
+  * `Ctrl+V` – Paste at the cursor, replacing destination slots, including with empty slots
+  * `Ctrl+Shift+V` – Mix-paste at the cursor, leaving destinations unchanged for empty source slots
   * `Delete` – Remove the current note while keeping its effect, or remove only the effect if the effect column is focused
   * `Ctrl+Delete` – Remove the entire slot, including its effect
   * `Enter` – Edit the focused pattern element. Enters a mode with the following controls:
@@ -178,6 +187,8 @@ Editing:
       - `Home`/`End` – Set the focused element to its minimum/maximum
       - `Enter`/`Esc` – Exit edit mode
       - `Ctrl+Enter` – Copy this note's attributes (octave, velocity and instrument) to the editor settings
+
+Copy and paste use the system clipboard.
 
 When the effect column is focused:
 
