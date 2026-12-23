@@ -24,8 +24,8 @@ fn prompt_confirmation(
   output: &mut impl Write,
   question: &str,
 ) -> Result<bool> {
-  writeln!(output, "⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯")?;
-  write!(output, "{question} [y/N] ")?;
+  writeln!(output, "╭───────────────────────────────────────")?;
+  write!(output, "│ {question} [y/N] ")?;
   output.flush()?;
   let mut answer = String::new();
   if input.read_line(&mut answer)? == 0 {
@@ -35,6 +35,17 @@ fn prompt_confirmation(
     answer.trim().to_ascii_lowercase().as_str(),
     "y" | "yes"
   ))
+}
+
+fn prompt_info(input: &mut impl BufRead, output: &mut impl Write, information: &str) -> Result<()> {
+  writeln!(output, "{information}")?;
+  write!(output, "Press Enter to continue...")?;
+  output.flush()?;
+  let mut answer = String::new();
+  if input.read_line(&mut answer)? == 0 || !answer.ends_with('\n') {
+    anyhow::bail!("Terminal input ended while awaiting Enter");
+  }
+  Ok(())
 }
 
 fn validate_choices(choices: &[&str], start: usize, default: Option<usize>) -> Result<usize> {
@@ -63,8 +74,8 @@ pub(crate) fn prompt_choice(
   default: Option<usize>,
 ) -> Result<usize> {
   let last = validate_choices(choices, start, default)?;
-  writeln!(output, "⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯")?;
-  writeln!(output, "{question}")?;
+  writeln!(output, "╭───────────────────────────────────────")?;
+  writeln!(output, "│ {question}")?;
   for (index, choice) in choices.iter().enumerate() {
     let default_label = if Some(index) == default {
       " [default]"
@@ -185,6 +196,18 @@ impl TerminalSession {
     })
   }
 
+  /// Show information in the normal terminal, then resume the TUI.
+  pub fn show_info(
+    &mut self,
+    terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
+    keyboard_enhancement_supported: bool,
+    information: &str,
+  ) -> Result<()> {
+    self.prompt(terminal, keyboard_enhancement_supported, || {
+      prompt_info(&mut io::stdin().lock(), &mut io::stdout(), information)
+    })
+  }
+
   /// Ask the user to select a numbered choice in the normal terminal.
   pub fn get_user_choice(
     &mut self,
@@ -256,7 +279,7 @@ mod tests {
         );
         assert_eq!(
           output,
-          format!("⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯\n{question} [y/N] ").as_bytes()
+          format!("╭───────────────────────────────────────\n│ {question} [y/N] ").as_bytes()
         );
       }
     }
@@ -265,6 +288,46 @@ mod tests {
   #[test]
   fn confirmation_prompt_reports_end_of_input() {
     assert!(prompt_confirmation(&mut &b""[..], &mut Vec::new(), "Continue?").is_err());
+  }
+
+  #[test]
+  fn information_prompt_displays_message_and_waits_for_enter() {
+    let mut output = Vec::new();
+    prompt_info(&mut &b"\n"[..], &mut output, "History").unwrap();
+    assert_eq!(output, b"History\nPress Enter to continue...");
+  }
+
+  #[test]
+  fn information_prompt_rejects_eof_before_enter() {
+    assert!(prompt_info(&mut &b""[..], &mut Vec::new(), "History").is_err());
+    assert!(prompt_info(&mut &b"text"[..], &mut Vec::new(), "History").is_err());
+  }
+
+  #[test]
+  fn information_prompt_propagates_io_errors() {
+    struct FailingIo;
+    impl io::Read for FailingIo {
+      fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+        Err(io::Error::other("input"))
+      }
+    }
+    impl io::Write for FailingIo {
+      fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+        Err(io::Error::other("output"))
+      }
+      fn flush(&mut self) -> io::Result<()> {
+        Err(io::Error::other("output"))
+      }
+    }
+    assert!(
+      prompt_info(
+        &mut io::BufReader::new(FailingIo),
+        &mut Vec::new(),
+        "History"
+      )
+      .is_err()
+    );
+    assert!(prompt_info(&mut &b"\n"[..], &mut FailingIo, "History").is_err());
   }
 
   #[test]
@@ -286,7 +349,7 @@ mod tests {
       );
       assert_eq!(
         String::from_utf8(output).unwrap(),
-        "⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯\nUnsaved changes:\n  1. Save to song.json [default]\n  2. Don't save\n  3. Cancel\nChoice [1]: "
+        "╭───────────────────────────────────────\n│ Unsaved changes:\n  1. Save to song.json [default]\n  2. Don't save\n  3. Cancel\nChoice [1]: "
       );
     }
 
@@ -322,7 +385,7 @@ mod tests {
     );
     assert_eq!(
       String::from_utf8(output).unwrap(),
-      "⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯\nMIDI output:\n  0. Silent playback\n  1. MIDI port\nChoice: Enter a number from 0 to 1.\nChoice: Enter a number from 0 to 1.\nChoice: "
+      "╭───────────────────────────────────────\n│ MIDI output:\n  0. Silent playback\n  1. MIDI port\nChoice: Enter a number from 0 to 1.\nChoice: Enter a number from 0 to 1.\nChoice: "
     );
     assert_eq!(
       prompt_choice(

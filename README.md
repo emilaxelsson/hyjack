@@ -68,7 +68,8 @@ cargo run --bin hyjack examples/were_not_gonna_take_it.json
 You should now see a prompt that looks something like this:
 
 ```
-♫ MIDI output:
+╭───────────────────────────────────────
+│ ♫ MIDI output:
   0. Silent playback
   1. Midi Through:Midi Through Port-0 14:0
   2. Hydrogen:Hydrogen Midi-In 128:0
@@ -143,6 +144,12 @@ Some of the keyboard shortcuts (e.g. `Ctrl+Enter`) only work with the [Kitty key
   * `Space` – Start/stop playback
   * `Ctrl+s` – Save the song to file
   * `Ctrl+q` – Quit the application
+
+When playback is stopped and no input dialog is open:
+
+  * `Ctrl+z` – Undo the last document edit
+  * `Ctrl+y` – Redo the last undone edit
+  * `Ctrl+Shift+z` – Show undo/redo history in the underlying terminal; press `Enter` to return
 
 ### Pattern panel
 

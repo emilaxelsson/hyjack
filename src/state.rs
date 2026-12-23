@@ -13,7 +13,9 @@ use anyhow::Result;
 use nonempty::NonEmpty;
 use serde::{Deserialize, Serialize};
 
-use crate::state::edit::{Command, SequenceEdit, SlotEdit, SlotTarget, Transaction};
+use crate::state::edit::{
+  Command, HistoryPosition, SequenceEdit, SlotEdit, SlotTarget, Transaction,
+};
 use crate::state::editor_settings::EditorSettings;
 use crate::state::instruments::{InstrumentIndex, Instruments};
 use crate::state::pattern::{
@@ -70,6 +72,41 @@ pub struct AppState {
   // Sticky after an applied edit, even if later edits restore the saved contents.
   #[serde(skip, default)]
   unsaved_changes: bool,
+  #[serde(skip, default)]
+  history: History,
+}
+
+#[derive(Clone, Default)]
+struct History {
+  undo: Vec<Transaction>,
+  redo: Vec<Transaction>,
+  // Index of the group's entry, or the next insertion point if it has no net change.
+  slot_edit_group: Option<usize>,
+}
+
+impl History {
+  fn finish_grouped_slot_edit(&mut self, group: Option<usize>) {
+    let Some(mut index) = group else {
+      return;
+    };
+
+    // The new entry follows the group's entry unless this is its first change
+    // or earlier adjustments returned the slot to its original value.
+    if self.undo.len() == index + 2 {
+      let (previous, next) = self.undo.split_at_mut(index + 1);
+      match previous[index].merge_slot_edit(&next[0]) {
+        Some(no_change) => {
+          self.undo.pop();
+          if no_change {
+            self.undo.pop();
+          }
+        }
+        // A changed target or focus starts a new group at the latest entry.
+        None => index += 1,
+      }
+    }
+    self.slot_edit_group = Some(index);
+  }
 }
 
 #[derive(Clone, Copy)]
@@ -119,6 +156,7 @@ impl AppState {
       velocity_digit_entry: None,
       effect_digit_entry: None,
       unsaved_changes: false,
+      history: History::default(),
     }
   }
 
@@ -168,6 +206,7 @@ impl AppState {
   /// The returned transaction records velocity changes, but not storage compaction.
   /// Normalization happens before serialization and persists even if writing fails.
   pub fn normalize_for_save(&mut self) -> Result<Option<Transaction>> {
+    self.end_slot_edit_group();
     self.prune_empty_tracks();
     self.prune_empty_notes();
     self.execute(Command::NormalizeVelocities)
@@ -297,19 +336,110 @@ impl AppState {
   pub fn execute(&mut self, command: Command) -> Result<Option<Transaction>> {
     let transaction = command.prepare(self)?;
     if let Some(transaction) = &transaction {
-      self.apply_transaction(transaction)?;
+      self.apply_prepared_transaction(transaction)?;
     }
     Ok(transaction)
   }
 
   /// Apply a prepared transaction atomically, rejecting changes based on stale state.
   pub fn apply_transaction(&mut self, transaction: &Transaction) -> Result<()> {
+    let mut history_transaction = transaction.clone();
+    history_transaction.reconcile_external_slot_focus(self);
+    self.apply_prepared_transaction(&history_transaction)
+  }
+
+  fn apply_prepared_transaction(&mut self, transaction: &Transaction) -> Result<()> {
+    self.apply_transaction_without_history(transaction)?;
+    self.end_slot_edit_group();
+    self.history.undo.push(transaction.clone());
+    self.history.redo.clear();
+    Ok(())
+  }
+
+  /// Transactions available for undo, oldest first.
+  pub fn undo_history(&self) -> &[Transaction] {
+    &self.history.undo
+  }
+
+  /// Transactions available for redo, with the next redo last.
+  pub fn redo_history(&self) -> &[Transaction] {
+    &self.history.redo
+  }
+
+  /// Undo the latest edit, returning whether an edit was undone.
+  pub fn undo(&mut self) -> Result<bool> {
+    self.end_slot_edit_group();
+    let Some(transaction) = self.history.undo.last() else {
+      return Ok(false);
+    };
+    let inverse = transaction.inverted();
+    self.apply_transaction_without_history(&inverse)?;
+    let transaction = self.history.undo.pop().unwrap();
+    self.focus_history_position(transaction.history_position(true));
+    self.history.redo.push(transaction);
+    self.clamp_history_focus();
+    self.reset_digit_entries();
+    Ok(true)
+  }
+
+  /// Redo the latest undone edit, returning whether an edit was redone.
+  pub fn redo(&mut self) -> Result<bool> {
+    self.end_slot_edit_group();
+    let Some(transaction) = self.history.redo.last().cloned() else {
+      return Ok(false);
+    };
+    self.apply_transaction_without_history(&transaction)?;
+    self.focus_history_position(transaction.history_position(false));
+    self.history.undo.push(self.history.redo.pop().unwrap());
+    self.clamp_history_focus();
+    self.reset_digit_entries();
+    Ok(true)
+  }
+
+  fn clamp_history_focus(&mut self) {
+    self.sequence.focus_index = self
+      .sequence
+      .focus_index
+      .min(self.sequence.titles.len() - 1);
+    self.refocus_pattern();
+  }
+
+  fn focus_history_position(&mut self, position: Option<&HistoryPosition>) {
+    match position {
+      Some(HistoryPosition::Sequence(index)) => {
+        self.sequence.focus_index = (*index).min(self.sequence.titles.len() - 1);
+      }
+      Some(HistoryPosition::Slot {
+        sequence_index,
+        pattern_title,
+        target,
+      }) if self.sequence.titles.get(*sequence_index) == Some(pattern_title) => {
+        self.sequence.focus_index = *sequence_index;
+        self.focus.row_index = target.row_index;
+        self.focus.track_index = target.track_index;
+      }
+      _ => {}
+    }
+  }
+
+  fn reset_digit_entries(&mut self) {
+    self.instrument_digit_entry = None;
+    self.velocity_digit_entry = None;
+    self.effect_digit_entry = None;
+  }
+
+  fn apply_transaction_without_history(&mut self, transaction: &Transaction) -> Result<()> {
     // A single event validates before mutating; only compound edits need a staged clone.
     if transaction.events().nth(1).is_none() {
       transaction.apply_to(self)?;
     } else {
+      // History can be large and is not modified by event replay. Exclude it from
+      // the staged clone, restoring it before replay so failures leave it intact.
+      let history = std::mem::take(&mut self.history);
       let mut staged = self.clone();
+      self.history = history;
       transaction.apply_to(&mut staged)?;
+      staged.history = std::mem::take(&mut self.history);
       *self = staged;
     }
     self.unsaved_changes = true;
@@ -350,7 +480,7 @@ impl AppState {
     self.focus.refocus(&self.current_pattern_bounds());
   }
 
-  /// Navigate to the previous pattern row, crossing to the preceding sequence entry at row zero.
+  /// Navigate to the previous pattern row, crossing to the preceding sequence title at row zero.
   pub fn to_previous_pattern_row(&mut self) {
     if self.focus.row_index > 0 {
       self.focus.to_previous_row();
@@ -368,7 +498,7 @@ impl AppState {
     self.focus.refocus(&bounds);
   }
 
-  /// Navigate to the next pattern row, crossing to the following sequence entry at the last row.
+  /// Navigate to the next pattern row, crossing to the following sequence title at the last row.
   pub fn to_next_pattern_row(&mut self) {
     let bounds = self.current_pattern_bounds();
     if self.focus.row_index + 1 < bounds.num_rows.get() {
@@ -487,10 +617,14 @@ impl AppState {
   }
 
   pub fn rename_focused_pattern(&mut self, new_title: String) -> Result<()> {
-    self.execute(Command::RenamePattern {
+    let command = Command::RenamePattern {
       pattern_index: self.get_current_pattern_index(),
       title: new_title,
-    })?;
+    };
+    if let Some(mut transaction) = command.prepare(self)? {
+      transaction.set_sequence_history_focus(self.sequence.focus_index);
+      self.apply_prepared_transaction(&transaction)?;
+    }
     Ok(())
   }
 
@@ -504,7 +638,7 @@ impl AppState {
     Ok(transaction)
   }
 
-  /// Duplicate the focused pattern and insert its title below the current sequence entry.
+  /// Duplicate the focused pattern and insert its title below the current sequence title.
   pub fn duplicate_focused_pattern(&mut self) {
     self
       .execute(Command::DuplicatePattern {
@@ -542,7 +676,7 @@ impl AppState {
     Ok(())
   }
 
-  /// Create a new pattern from the song defaults and insert it below the focused sequence entry.
+  /// Create a new pattern from the song defaults and insert it below the focused sequence title.
   pub fn insert_new_pattern(&mut self) {
     self
       .execute(Command::InsertPattern {
@@ -599,6 +733,16 @@ impl AppState {
     });
   }
 
+  pub(crate) fn begin_slot_edit_group(&mut self) {
+    if self.history.slot_edit_group.is_none() {
+      self.history.slot_edit_group = Some(self.history.undo.len());
+    }
+  }
+
+  pub(crate) fn end_slot_edit_group(&mut self) {
+    self.history.slot_edit_group = None;
+  }
+
   /// Set the instrument of the focused note from a digit typed in the pattern editor.
   pub fn set_focused_note_instrument_digit(&mut self, digit: u8, now: Instant) {
     let instrument = enter_digit(&mut self.instrument_digit_entry, digit, now);
@@ -646,9 +790,18 @@ impl AppState {
     {
       return;
     }
-    self
-      .execute(Command::EditSlot { target, edit })
-      .expect("a focused slot edit must apply to the state it was prepared from");
+    if let Some(mut transaction) = (Command::EditSlot { target, edit })
+      .prepare(self)
+      .expect("a focused slot edit must prepare from the current state")
+    {
+      transaction.set_slot_history_focus(self.sequence.focus_index);
+      // Ordinary transactions close the group; preserve it for this slot edit.
+      let group = self.history.slot_edit_group.take();
+      self
+        .apply_prepared_transaction(&transaction)
+        .expect("a focused slot edit must apply to the state it was prepared from");
+      self.history.finish_grouped_slot_edit(group);
+    }
   }
 
   pub fn step_rows(&mut self) {
@@ -698,6 +851,7 @@ pub fn test_state() -> AppState {
     velocity_digit_entry: None,
     effect_digit_entry: None,
     unsaved_changes: false,
+    history: History::default(),
   }
 }
 
@@ -751,6 +905,365 @@ mod tests {
     let loaded = AppState::load_from_file(&path).unwrap();
     std::fs::remove_file(path).unwrap();
     loaded
+  }
+
+  #[test]
+  fn history_round_trips_document_transactions_in_order() {
+    fn document_snapshot(state: &AppState) -> serde_json::Value {
+      let mut snapshot = serde_json::to_value(state).unwrap();
+      snapshot.as_object_mut().unwrap().remove("focus");
+      snapshot["sequence"]
+        .as_object_mut()
+        .unwrap()
+        .remove("focus_index");
+      snapshot
+    }
+
+    let mut state = test_state();
+    let mut snapshots = vec![document_snapshot(&state)];
+    let commands = [
+      Command::RenameSong {
+        title: "Edited".to_owned(),
+      },
+      Command::EditSlot {
+        target: SlotTarget {
+          pattern_index: 0,
+          row_index: 0,
+          track_index: 0,
+        },
+        edit: SlotEdit::Clear,
+      },
+      Command::EditSequence {
+        index: 0,
+        edit: SequenceEdit::Duplicate,
+      },
+      Command::InsertPattern { sequence_index: 0 },
+      Command::RenamePattern {
+        pattern_index: 0,
+        title: "Renamed".to_owned(),
+      },
+    ];
+    for command in commands {
+      state.execute(command).unwrap().unwrap();
+      snapshots.push(document_snapshot(&state));
+    }
+
+    let edit_count = snapshots.len() - 1;
+    assert_eq!(state.undo_history().len(), edit_count);
+    for snapshot in snapshots.iter().rev().skip(1) {
+      assert!(state.undo().unwrap());
+      assert_eq!(&document_snapshot(&state), snapshot);
+    }
+    assert!(!state.undo().unwrap());
+    assert_eq!(state.redo_history().len(), edit_count);
+    assert_eq!(
+      state.redo_history().last().unwrap().description(),
+      "Rename song"
+    );
+    for snapshot in snapshots.iter().skip(1) {
+      assert!(state.redo().unwrap());
+      assert_eq!(&document_snapshot(&state), snapshot);
+    }
+    assert!(!state.redo().unwrap());
+    assert_eq!(state.undo_history().len(), edit_count);
+    assert!(state.redo_history().is_empty());
+  }
+
+  #[test]
+  fn history_restores_the_original_occurrence_and_slot() {
+    fn focus_slot(state: &mut AppState, sequence: usize, row: usize, track: usize) {
+      state.sequence.focus_index = sequence;
+      state.focus.row_index = row;
+      state.focus.track_index = track;
+    }
+
+    fn assert_focused_slot(state: &AppState, expected: (usize, usize, usize)) {
+      assert_eq!(
+        (
+          state.sequence.focus_index,
+          state.focus.row_index,
+          state.focus.track_index
+        ),
+        expected
+      );
+    }
+
+    let mut state = test_state();
+    state.patterns[0].num_rows = std::num::NonZero::new(4).unwrap();
+    state.track_titles.push("Second track".to_owned());
+    state.sequence.titles.push("Pattern".to_owned());
+    state.sequence.end_of_song = 1;
+    focus_slot(&mut state, 1, 3, 1);
+    state.set_focused_note_effect(Some(Effect::Delay(TwoDigits::new(12).unwrap())));
+    focus_slot(&mut state, 0, 0, 0);
+    assert!(state.undo().unwrap());
+    assert_focused_slot(&state, (1, 3, 1));
+    focus_slot(&mut state, 0, 0, 0);
+    assert!(state.redo().unwrap());
+    assert_focused_slot(&state, (1, 3, 1));
+  }
+
+  #[test]
+  fn externally_targeted_slot_with_repeated_pattern_does_not_move_focus() {
+    let mut state = test_state();
+    state.patterns[0].num_rows = std::num::NonZero::new(3).unwrap();
+    state.sequence.titles.push("Pattern".to_owned());
+    state.sequence.end_of_song = 1;
+    state
+      .execute(Command::EditSlot {
+        target: SlotTarget {
+          pattern_index: 0,
+          row_index: 2,
+          track_index: 0,
+        },
+        edit: SlotEdit::SetEffect(Some(Effect::Delay(TwoDigits::new(12).unwrap()))),
+      })
+      .unwrap()
+      .unwrap();
+    state.sequence.focus_index = 1;
+    state.focus.row_index = 1;
+    assert!(state.undo().unwrap());
+    assert_eq!((state.sequence.focus_index, state.focus.row_index), (1, 1));
+    assert!(state.redo().unwrap());
+    assert_eq!((state.sequence.focus_index, state.focus.row_index), (1, 1));
+  }
+
+  #[test]
+  fn externally_replayed_slot_does_not_assume_the_original_occurrence() {
+    let mut source = test_state();
+    source.patterns[0].num_rows = std::num::NonZero::new(3).unwrap();
+    source.sequence.titles.push("Pattern".to_owned());
+    source.sequence.end_of_song = 1;
+    source.sequence.focus_index = 1;
+    source.focus.row_index = 2;
+    source.set_focused_note_effect(Some(Effect::Delay(TwoDigits::new(12).unwrap())));
+    let transaction = source.undo_history().last().unwrap().clone();
+
+    let mut destination = test_state();
+    destination.patterns[0].num_rows = std::num::NonZero::new(3).unwrap();
+    destination.sequence.titles.push("Pattern".to_owned());
+    destination.sequence.end_of_song = 1;
+    destination.focus.row_index = 1;
+    destination.apply_transaction(&transaction).unwrap();
+    destination.undo().unwrap();
+    assert_eq!(
+      (
+        destination.sequence.focus_index,
+        destination.focus.row_index
+      ),
+      (0, 1)
+    );
+    destination.redo().unwrap();
+    assert_eq!(
+      (
+        destination.sequence.focus_index,
+        destination.focus.row_index
+      ),
+      (0, 1)
+    );
+  }
+
+  #[test]
+  fn history_focus_tracks_sequence_moves_and_pattern_deletion() {
+    let mut state = test_state();
+    state.insert_new_pattern();
+    state.edit_focused_sequence(SequenceEdit::MoveUp).unwrap();
+    state.sequence.focus_index = 0;
+    state.undo().unwrap();
+    assert_eq!(
+      (
+        state.sequence.focus_index,
+        state.sequence.titles[1].as_str()
+      ),
+      (1, "New pattern")
+    );
+    state.redo().unwrap();
+    assert_eq!(
+      (
+        state.sequence.focus_index,
+        state.sequence.titles[0].as_str()
+      ),
+      (0, "New pattern")
+    );
+    state.delete_focused_pattern().unwrap();
+    assert_eq!(state.sequence.focus_index, 0);
+    state.undo().unwrap();
+    assert_eq!(
+      (
+        state.sequence.focus_index,
+        state.sequence.titles[0].as_str()
+      ),
+      (0, "New pattern")
+    );
+    state.redo().unwrap();
+    assert_eq!(
+      (
+        state.sequence.focus_index,
+        state.sequence.titles[0].as_str()
+      ),
+      (0, "Pattern")
+    );
+  }
+
+  #[test]
+  fn history_focus_tracks_insertions_and_repeated_pattern_renames() {
+    let mut state = test_state();
+    state.sequence.titles.push("Pattern".to_owned());
+    state.sequence.end_of_song = 1;
+    state.sequence.focus_index = 1;
+    state.rename_focused_pattern("Renamed".to_owned()).unwrap();
+    state.sequence.focus_index = 0;
+    state.undo().unwrap();
+    assert_eq!(
+      (
+        state.sequence.focus_index,
+        state.sequence.titles[1].as_str()
+      ),
+      (1, "Pattern")
+    );
+    state.redo().unwrap();
+    assert_eq!(
+      (
+        state.sequence.focus_index,
+        state.sequence.titles[1].as_str()
+      ),
+      (1, "Renamed")
+    );
+    state.insert_new_pattern();
+    state.sequence.focus_index = 0;
+    state.undo().unwrap();
+    assert_eq!(state.sequence.focus_index, 1);
+    state.redo().unwrap();
+    assert_eq!(
+      (
+        state.sequence.focus_index,
+        state.sequence.titles[2].as_str()
+      ),
+      (2, "New pattern")
+    );
+  }
+
+  #[test]
+  fn history_records_external_edits_and_branches_only_on_successful_changes() {
+    let mut state = test_state();
+    let external = Command::RenameSong {
+      title: "External".to_owned(),
+    }
+    .prepare(&state)
+    .unwrap()
+    .unwrap();
+    state.apply_transaction(&external).unwrap();
+    assert_eq!(state.undo_history(), &[external.clone()]);
+    assert!(state.undo().unwrap());
+
+    state.rename_song("Test song".to_owned()).unwrap();
+    assert!(state.rename_song("invalid@title".to_owned()).is_err());
+    assert!(state.apply_transaction(&external.inverted()).is_err());
+    assert!(state.undo_history().is_empty());
+    assert_eq!(state.redo_history(), &[external]);
+
+    state.rename_song("Branch".to_owned()).unwrap();
+    assert_eq!(state.undo_history().len(), 1);
+    assert!(state.redo_history().is_empty());
+    assert!(!state.redo().unwrap());
+  }
+
+  #[test]
+  fn failed_history_replays_leave_document_and_stacks_unchanged() {
+    let mut state = sparse_layered_state();
+    state.normalize_for_save().unwrap().unwrap();
+    let original_undo = state.undo_history().to_vec();
+    let note = state.patterns[0].get_note(0, 0).unwrap();
+    // Undo reverses the event order, so the stale first note fails after the
+    // second note has already been replayed on the staged state.
+    state.patterns[0].tracks[0].notes[0] = note_slot(&note, 0, 99);
+    let stale = serde_json::to_value(&state).unwrap();
+    assert!(state.undo().is_err());
+    assert_eq!(serde_json::to_value(&state).unwrap(), stale);
+    assert_eq!(state.undo_history(), original_undo);
+    assert!(state.redo_history().is_empty());
+
+    // Restore the normalized velocity, then make the second redo event stale.
+    state.patterns[0].tracks[0].notes[0] = note_slot(&note, 0, 60);
+    assert!(state.undo().unwrap());
+    let original_redo = state.redo_history().to_vec();
+    state.patterns[0].tracks[0].notes[1] = note_slot(&note, 0, 99);
+    let stale = serde_json::to_value(&state).unwrap();
+    assert!(state.redo().is_err());
+    assert_eq!(serde_json::to_value(&state).unwrap(), stale);
+    assert!(state.undo_history().is_empty());
+    assert_eq!(state.redo_history(), original_redo);
+  }
+
+  #[test]
+  fn history_is_session_only() {
+    let mut state = test_state();
+    state.rename_song("Edited".to_owned()).unwrap();
+    let serialized = serde_json::to_value(&state).unwrap();
+    assert!(serialized.get("history").is_none());
+    let loaded: AppState = serde_json::from_value(serialized).unwrap();
+    assert!(loaded.undo_history().is_empty());
+    assert!(loaded.redo_history().is_empty());
+
+    assert!(state.undo().unwrap());
+    let serialized = serde_json::to_value(&state).unwrap();
+    assert!(serialized.get("history").is_none());
+    let loaded: AppState = serde_json::from_value(serialized).unwrap();
+    assert!(loaded.undo_history().is_empty());
+    assert!(loaded.redo_history().is_empty());
+  }
+
+  fn enter_all_digits(state: &mut AppState, now: Instant) {
+    enter_digit(&mut state.instrument_digit_entry, 1, now);
+    enter_digit(&mut state.velocity_digit_entry, 2, now);
+    enter_digit(&mut state.effect_digit_entry, 3, now);
+  }
+
+  fn assert_digit_entries_cleared(state: &AppState) {
+    assert!(state.instrument_digit_entry.is_none());
+    assert!(state.velocity_digit_entry.is_none());
+    assert!(state.effect_digit_entry.is_none());
+  }
+
+  #[test]
+  fn history_replays_preserve_editor_state_and_clear_digit_entries() {
+    let mut state = test_state();
+    state.rename_song("Edited".to_owned()).unwrap();
+    state.editor_settings.step = 3;
+    let now = Instant::now();
+    enter_all_digits(&mut state, now);
+
+    assert!(state.undo().unwrap());
+    assert_eq!(state.focus.row_index, 0);
+    assert_eq!(state.editor_settings.step, 3);
+    assert_digit_entries_cleared(&state);
+    assert!(state.has_unsaved_changes());
+
+    enter_all_digits(&mut state, now);
+    assert!(state.redo().unwrap());
+    assert_digit_entries_cleared(&state);
+    assert_eq!(state.focus.row_index, 0);
+    assert_eq!(state.editor_settings.step, 3);
+  }
+
+  #[test]
+  fn history_traversal_marks_a_saved_song_dirty() {
+    let mut state = test_state();
+    state.rename_song("Edited".to_owned()).unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    state
+      .save_to_file(&directory.path().join("song.json"))
+      .unwrap();
+    assert!(!state.has_unsaved_changes());
+    assert!(state.undo().unwrap());
+    assert!(state.has_unsaved_changes());
+
+    state
+      .save_to_file(&directory.path().join("song.json"))
+      .unwrap();
+    assert!(!state.has_unsaved_changes());
+    assert!(state.redo().unwrap());
+    assert!(state.has_unsaved_changes());
   }
 
   #[test]
@@ -834,6 +1347,13 @@ mod tests {
     state
   }
 
+  fn layered_note_with_redo(velocity: u8) -> AppState {
+    let mut state = single_layered_note_with_empty_storage(velocity);
+    state.rename_song("Edited".to_owned()).unwrap();
+    assert!(state.undo().unwrap());
+    state
+  }
+
   #[test]
   fn saving_song_keeps_notes_on_one_line_and_round_trips() {
     let path = temporary_song_path("save-compact-notes");
@@ -913,6 +1433,39 @@ mod tests {
   }
 
   #[test]
+  fn history_normalization_keeps_current_focus() {
+    let mut state = sparse_layered_state();
+    let transaction = state.normalize_for_save().unwrap().unwrap();
+    assert!(transaction.history_focus_unavailable(&state, true));
+    assert!(
+      transaction
+        .inverted()
+        .history_focus_unavailable(&state, false)
+    );
+    state.sequence.focus_index = 1;
+    state.focus.row_index = 3;
+    state.focus.track_index = 1;
+    state.undo().unwrap();
+    assert_eq!(
+      (
+        state.sequence.focus_index,
+        state.focus.row_index,
+        state.focus.track_index
+      ),
+      (1, 3, 1)
+    );
+    state.redo().unwrap();
+    assert_eq!(
+      (
+        state.sequence.focus_index,
+        state.focus.row_index,
+        state.focus.track_index
+      ),
+      (1, 3, 1)
+    );
+  }
+
+  #[test]
   fn saving_snaps_notes_in_every_pattern_and_track() {
     let mut state = layered_test_state();
     let note = state.patterns[0].get_note(0, 0).unwrap();
@@ -948,6 +1501,9 @@ mod tests {
     std::fs::write(&snapshot_path, serde_json::to_string(&state).unwrap()).unwrap();
 
     let transaction = state.normalize_for_save().unwrap().unwrap();
+    assert_eq!(transaction.description(), "Normalize velocities");
+    assert_eq!(transaction.history_context(), Some("2 slots"));
+    assert_eq!(transaction.inverted().history_context(), Some("2 slots"));
     let events = transaction.events().collect::<Vec<_>>();
     assert_eq!(events.len(), 2);
     for (event, row, before, after) in [(events[0], 0, 70, 60), (events[1], 1, 20, 10)] {
@@ -962,8 +1518,17 @@ mod tests {
           && normalized.velocity == Velocity(after)
       ));
     }
+
     assert_eq!(state.patterns[0].tracks.len(), 1);
     assert_eq!(state.patterns[0].tracks[0].notes.len(), 2);
+    state.apply_transaction(&transaction.inverted()).unwrap();
+    for (row, velocity) in [(0, 70), (1, 20)] {
+      assert_eq!(
+        state.patterns[0].get_note(row, 0).unwrap().velocity,
+        Velocity(velocity)
+      );
+    }
+    state.apply_transaction(&transaction).unwrap();
     assert!(state.normalize_for_save().unwrap().is_none());
     // A later pattern event must replay even though compaction had no event.
     let rename = state
@@ -1052,6 +1617,102 @@ mod tests {
       state.patterns[0].get_note(0, 0).unwrap().velocity,
       Velocity(60)
     );
+  }
+
+  #[test]
+  fn save_normalization_branches_history_on_success_and_failure() {
+    let directory = tempfile::tempdir().unwrap();
+    for succeeds in [true, false] {
+      // The layer snaps velocity 70 to 60, producing a semantic edit.
+      let mut state = layered_note_with_redo(70);
+      let path = if succeeds {
+        directory.path().join("song.json")
+      } else {
+        // Saving to a directory fails after normalization has run.
+        directory.path().to_owned()
+      };
+
+      assert_eq!(state.save_to_file(&path).is_ok(), succeeds);
+      assert_eq!(state.has_unsaved_changes(), !succeeds);
+      assert_eq!(state.undo_history().len(), 1);
+      assert_eq!(
+        state.undo_history()[0].description(),
+        "Normalize velocities"
+      );
+      assert!(state.redo_history().is_empty());
+      assert_eq!(state.patterns[0].tracks.len(), 1);
+      assert_eq!(state.patterns[0].tracks[0].notes.len(), 1);
+
+      assert!(state.undo().unwrap());
+      assert!(state.has_unsaved_changes());
+      assert_eq!(
+        state.patterns[0].get_note(0, 0).unwrap().velocity,
+        Velocity(70)
+      );
+      assert!(state.redo().unwrap());
+      assert_eq!(
+        state.patterns[0].get_note(0, 0).unwrap().velocity,
+        Velocity(60)
+      );
+      if succeeds {
+        let loaded = AppState::load_from_file(&path).unwrap();
+        assert_eq!(
+          loaded.patterns[0].get_note(0, 0).unwrap().velocity,
+          Velocity(60)
+        );
+      }
+    }
+  }
+
+  #[test]
+  fn save_compaction_preserves_redo_on_success_and_failure() {
+    let directory = tempfile::tempdir().unwrap();
+    for succeeds in [true, false] {
+      // Velocity 60 is already normalized, so only storage is compacted.
+      let mut state = layered_note_with_redo(60);
+      let path = if succeeds {
+        directory.path().join("compact.json")
+      } else {
+        directory.path().to_owned()
+      };
+
+      assert_eq!(state.save_to_file(&path).is_ok(), succeeds);
+      assert_eq!(state.has_unsaved_changes(), !succeeds);
+      assert!(state.undo_history().is_empty());
+      assert_eq!(state.redo_history().len(), 1);
+      assert_eq!(state.patterns[0].tracks.len(), 1);
+      assert_eq!(state.patterns[0].tracks[0].notes.len(), 1);
+      assert!(state.redo().unwrap());
+      assert_eq!(state.song_title(), "Edited");
+      assert!(state.has_unsaved_changes());
+    }
+  }
+
+  #[test]
+  fn undoing_pattern_insertion_clamps_sequence_and_pattern_focus() {
+    let mut state = test_state();
+    state.insert_new_pattern();
+    state.focus.row_index = state.get_current_pattern().num_rows.get() - 1;
+    state.focus.track_index = 10;
+
+    assert!(state.undo().unwrap());
+    assert_eq!(state.sequence.focus_index, 0);
+    assert_eq!(state.focus.row_index, 0);
+    assert_eq!(state.focus.track_index, 0);
+  }
+
+  #[test]
+  fn redoing_pattern_deletion_clamps_sequence_and_pattern_focus() {
+    let mut state = test_state();
+    state.insert_new_pattern();
+    state.focus.row_index = state.get_current_pattern().num_rows.get() - 1;
+    state.delete_focused_pattern().unwrap();
+    assert!(state.undo().unwrap());
+    state.sequence.focus_index = 1;
+    state.focus.row_index = state.get_current_pattern().num_rows.get() - 1;
+    assert!(state.redo().unwrap());
+    assert_eq!(state.sequence.focus_index, 0);
+    assert_eq!(state.focus.row_index, 0);
   }
 
   #[test]
@@ -1338,6 +1999,12 @@ mod tests {
     assert_eq!(state.patterns.len(), 1);
     assert_eq!(state.sequence.loop_region, None);
     assert_eq!(state.focus.row_index, 3);
+    assert!(state.undo().unwrap());
+    assert_eq!(state.sequence.loop_region, Some((0, 2)));
+    assert_eq!(state.sequence.titles.len(), 5);
+    assert!(state.redo().unwrap());
+    assert_eq!(state.sequence.loop_region, None);
+    assert_eq!(state.sequence.titles.len(), 2);
   }
 
   #[test]
