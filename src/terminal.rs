@@ -24,8 +24,8 @@ fn prompt_confirmation(
   output: &mut impl Write,
   question: &str,
 ) -> Result<bool> {
-  writeln!(output, "⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯")?;
-  write!(output, "{question} [y/N] ")?;
+  writeln!(output, "╭───────────────────────────────────────")?;
+  write!(output, "│ {question} [y/N] ")?;
   output.flush()?;
   let mut answer = String::new();
   if input.read_line(&mut answer)? == 0 {
@@ -74,8 +74,8 @@ pub(crate) fn prompt_choice(
   default: Option<usize>,
 ) -> Result<usize> {
   let last = validate_choices(choices, start, default)?;
-  writeln!(output, "⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯")?;
-  writeln!(output, "{question}")?;
+  writeln!(output, "╭───────────────────────────────────────")?;
+  writeln!(output, "│ {question}")?;
   for (index, choice) in choices.iter().enumerate() {
     let default_label = if Some(index) == default {
       " [default]"
@@ -279,7 +279,7 @@ mod tests {
         );
         assert_eq!(
           output,
-          format!("⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯\n{question} [y/N] ").as_bytes()
+          format!("╭───────────────────────────────────────\n│ {question} [y/N] ").as_bytes()
         );
       }
     }
@@ -349,7 +349,7 @@ mod tests {
       );
       assert_eq!(
         String::from_utf8(output).unwrap(),
-        "⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯\nUnsaved changes:\n  1. Save to song.json [default]\n  2. Don't save\n  3. Cancel\nChoice [1]: "
+        "╭───────────────────────────────────────\n│ Unsaved changes:\n  1. Save to song.json [default]\n  2. Don't save\n  3. Cancel\nChoice [1]: "
       );
     }
 
@@ -385,7 +385,7 @@ mod tests {
     );
     assert_eq!(
       String::from_utf8(output).unwrap(),
-      "⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯\nMIDI output:\n  0. Silent playback\n  1. MIDI port\nChoice: Enter a number from 0 to 1.\nChoice: Enter a number from 0 to 1.\nChoice: "
+      "╭───────────────────────────────────────\n│ MIDI output:\n  0. Silent playback\n  1. MIDI port\nChoice: Enter a number from 0 to 1.\nChoice: Enter a number from 0 to 1.\nChoice: "
     );
     assert_eq!(
       prompt_choice(

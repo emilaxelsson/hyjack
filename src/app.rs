@@ -2860,19 +2860,44 @@ mod tests {
     let mut state = minimal_song();
     assert_eq!(
       format_history(&state),
-      "(no undo history)\n----------------------------------------\n(no redo history)"
+      concat!(
+        "╭───────────────────────────────────────\n",
+        "│ ꠵ Undo stack\n",
+        "  (no history)\n",
+        "  --------------------------------------\n",
+        "  (no history)\n",
+        "│ ꠵ Redo stack\n",
+        "╰───────────────────────────────────────"
+      )
     );
     state.rename_song("Edited".to_owned()).unwrap();
     state.rename_focused_pattern("Renamed".to_owned()).unwrap();
     state.undo().unwrap();
     assert_eq!(
       format_history(&state),
-      "undo  1. Rename song\n----------------------------------------\nredo  1. Rename pattern"
+      concat!(
+        "╭───────────────────────────────────────\n",
+        "│ ꠵ Undo stack\n",
+        "  1. Rename song\n",
+        "  --------------------------------------\n",
+        "  1. Rename pattern\n",
+        "│ ꠵ Redo stack\n",
+        "╰───────────────────────────────────────"
+      )
     );
     state.undo().unwrap();
     assert_eq!(
       format_history(&state),
-      "(no undo history)\n----------------------------------------\nredo  1. Rename song\n      2. Rename pattern"
+      concat!(
+        "╭───────────────────────────────────────\n",
+        "│ ꠵ Undo stack\n",
+        "  (no history)\n",
+        "  --------------------------------------\n",
+        "  1. Rename song\n",
+        "  2. Rename pattern\n",
+        "│ ꠵ Redo stack\n",
+        "╰───────────────────────────────────────"
+      )
     );
   }
 
@@ -2892,19 +2917,23 @@ mod tests {
     assert_eq!(
       format_history(&state),
       concat!(
-        "      6. Rename song\n",
-        "      5. Rename pattern\n",
-        "      4. Rename song\n",
-        "      3. Rename pattern\n",
-        "      2. Rename song\n",
-        "undo  1. Rename pattern\n",
-        "----------------------------------------\n",
-        "redo  1. Rename song\n",
-        "      2. Rename pattern\n",
-        "      3. Rename song\n",
-        "      4. Rename pattern\n",
-        "      5. Rename song\n",
-        "      6. Rename pattern"
+        "╭───────────────────────────────────────\n",
+        "│ ꠵ Undo stack\n",
+        "  6. Rename song\n",
+        "  5. Rename pattern\n",
+        "  4. Rename song\n",
+        "  3. Rename pattern\n",
+        "  2. Rename song\n",
+        "  1. Rename pattern\n",
+        "  --------------------------------------\n",
+        "  1. Rename song\n",
+        "  2. Rename pattern\n",
+        "  3. Rename song\n",
+        "  4. Rename pattern\n",
+        "  5. Rename song\n",
+        "  6. Rename pattern\n",
+        "│ ꠵ Redo stack\n",
+        "╰───────────────────────────────────────"
       )
     );
   }
@@ -3366,17 +3395,19 @@ pub fn traverse_history(
   Ok(changed)
 }
 
-fn format_history_entry(label: &str, index: usize, description: &str) -> String {
-  let label = if index == 0 { label } else { "    " };
-  format!("{label}  {}. {description}", index + 1)
+fn format_history_entry(index: usize, description: &str) -> String {
+  format!("  {}. {description}", index + 1)
 }
 
 fn format_history(state: &AppState) -> String {
-  let mut lines = Vec::new();
+  let mut lines = vec![
+    "╭───────────────────────────────────────".to_string(),
+    "│ ꠵ Undo stack".to_string(),
+  ];
   let undo = state.undo_history();
   let redo = state.redo_history();
   if undo.is_empty() {
-    lines.push("(no undo history)".to_owned());
+    lines.push("  (no history)".to_owned());
   } else {
     // Both stacks have their next entry last. Show the closest undo at the bottom.
     for (index, transaction) in undo
@@ -3386,25 +3417,19 @@ fn format_history(state: &AppState) -> String {
       .enumerate()
       .rev()
     {
-      lines.push(format_history_entry(
-        "undo",
-        index,
-        transaction.description(),
-      ));
+      lines.push(format_history_entry(index, transaction.description()));
     }
   }
-  lines.push("----------------------------------------".to_owned());
+  lines.push("  --------------------------------------".to_owned());
   if redo.is_empty() {
-    lines.push("(no redo history)".to_owned());
+    lines.push("  (no history)".to_owned());
   } else {
     for (index, transaction) in redo.iter().rev().take(HISTORY_DISPLAY_LIMIT).enumerate() {
-      lines.push(format_history_entry(
-        "redo",
-        index,
-        transaction.description(),
-      ));
+      lines.push(format_history_entry(index, transaction.description()));
     }
   }
+  lines.push("│ ꠵ Redo stack".to_string());
+  lines.push("╰───────────────────────────────────────".to_string());
   lines.join("\n")
 }
 
@@ -3628,7 +3653,7 @@ pub fn run_app(
         let (sync, error_banner) =
           confirm_and_delete_pattern(&mut state, &mut player, |title, references| {
             let question = format!(
-              "Delete pattern {title:?} and all {references} sequence reference(s)?\nDelete?"
+              "⚠️ Delete pattern {title:?} and all {references} sequence reference(s)?\nDelete?"
             );
             session.get_user_confirmation(terminal, keyboard_enhancement_supported, &question)
           })?;
