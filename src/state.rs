@@ -337,6 +337,7 @@ impl AppState {
     let inverse = transaction.inverted();
     self.apply_transaction_without_history(&inverse)?;
     self.history.redo.push(self.history.undo.pop().unwrap());
+    self.clamp_history_focus();
     self.reset_digit_entries();
     Ok(true)
   }
@@ -348,8 +349,17 @@ impl AppState {
     };
     self.apply_transaction_without_history(&transaction)?;
     self.history.undo.push(self.history.redo.pop().unwrap());
+    self.clamp_history_focus();
     self.reset_digit_entries();
     Ok(true)
+  }
+
+  fn clamp_history_focus(&mut self) {
+    self.sequence.focus_index = self
+      .sequence
+      .focus_index
+      .min(self.sequence.titles.len() - 1);
+    self.refocus_pattern();
   }
 
   fn reset_digit_entries(&mut self) {
@@ -952,13 +962,12 @@ mod tests {
   fn history_replays_preserve_editor_state_and_clear_digit_entries() {
     let mut state = test_state();
     state.rename_song("Edited".to_owned()).unwrap();
-    state.focus.row_index = 42;
     state.editor_settings.step = 3;
     let now = Instant::now();
     enter_all_digits(&mut state, now);
 
     assert!(state.undo().unwrap());
-    assert_eq!(state.focus.row_index, 42);
+    assert_eq!(state.focus.row_index, 0);
     assert_eq!(state.editor_settings.step, 3);
     assert_digit_entries_cleared(&state);
     assert!(state.has_unsaved_changes());
@@ -966,7 +975,7 @@ mod tests {
     enter_all_digits(&mut state, now);
     assert!(state.redo().unwrap());
     assert_digit_entries_cleared(&state);
-    assert_eq!(state.focus.row_index, 42);
+    assert_eq!(state.focus.row_index, 0);
     assert_eq!(state.editor_settings.step, 3);
   }
 
@@ -1068,6 +1077,13 @@ mod tests {
     state.patterns[0].num_rows = NonZero::new(2).unwrap();
     state.patterns[0].tracks[0].notes = vec![note_slot(&note, 0, velocity), None];
     state.patterns[0].tracks.push(Track { notes: vec![] });
+    state
+  }
+
+  fn layered_note_with_redo(velocity: u8) -> AppState {
+    let mut state = single_layered_note_with_empty_storage(velocity);
+    state.rename_song("Edited".to_owned()).unwrap();
+    assert!(state.undo().unwrap());
     state
   }
 
@@ -1298,6 +1314,102 @@ mod tests {
       state.patterns[0].get_note(0, 0).unwrap().velocity,
       Velocity(60)
     );
+  }
+
+  #[test]
+  fn save_normalization_branches_history_on_success_and_failure() {
+    let directory = tempfile::tempdir().unwrap();
+    for succeeds in [true, false] {
+      // The layer snaps velocity 70 to 60, producing a semantic edit.
+      let mut state = layered_note_with_redo(70);
+      let path = if succeeds {
+        directory.path().join("song.json")
+      } else {
+        // Saving to a directory fails after normalization has run.
+        directory.path().to_owned()
+      };
+
+      assert_eq!(state.save_to_file(&path).is_ok(), succeeds);
+      assert_eq!(state.has_unsaved_changes(), !succeeds);
+      assert_eq!(state.undo_history().len(), 1);
+      assert_eq!(
+        state.undo_history()[0].description(),
+        "Normalize velocities"
+      );
+      assert!(state.redo_history().is_empty());
+      assert_eq!(state.patterns[0].tracks.len(), 1);
+      assert_eq!(state.patterns[0].tracks[0].notes.len(), 1);
+
+      assert!(state.undo().unwrap());
+      assert!(state.has_unsaved_changes());
+      assert_eq!(
+        state.patterns[0].get_note(0, 0).unwrap().velocity,
+        Velocity(70)
+      );
+      assert!(state.redo().unwrap());
+      assert_eq!(
+        state.patterns[0].get_note(0, 0).unwrap().velocity,
+        Velocity(60)
+      );
+      if succeeds {
+        let loaded = AppState::load_from_file(&path).unwrap();
+        assert_eq!(
+          loaded.patterns[0].get_note(0, 0).unwrap().velocity,
+          Velocity(60)
+        );
+      }
+    }
+  }
+
+  #[test]
+  fn save_compaction_preserves_redo_on_success_and_failure() {
+    let directory = tempfile::tempdir().unwrap();
+    for succeeds in [true, false] {
+      // Velocity 60 is already normalized, so only storage is compacted.
+      let mut state = layered_note_with_redo(60);
+      let path = if succeeds {
+        directory.path().join("compact.json")
+      } else {
+        directory.path().to_owned()
+      };
+
+      assert_eq!(state.save_to_file(&path).is_ok(), succeeds);
+      assert_eq!(state.has_unsaved_changes(), !succeeds);
+      assert!(state.undo_history().is_empty());
+      assert_eq!(state.redo_history().len(), 1);
+      assert_eq!(state.patterns[0].tracks.len(), 1);
+      assert_eq!(state.patterns[0].tracks[0].notes.len(), 1);
+      assert!(state.redo().unwrap());
+      assert_eq!(state.song_title(), "Edited");
+      assert!(state.has_unsaved_changes());
+    }
+  }
+
+  #[test]
+  fn undoing_pattern_insertion_clamps_sequence_and_pattern_focus() {
+    let mut state = test_state();
+    state.insert_new_pattern();
+    state.focus.row_index = state.get_current_pattern().num_rows.get() - 1;
+    state.focus.track_index = 10;
+
+    assert!(state.undo().unwrap());
+    assert_eq!(state.sequence.focus_index, 0);
+    assert_eq!(state.focus.row_index, 0);
+    assert_eq!(state.focus.track_index, 0);
+  }
+
+  #[test]
+  fn redoing_pattern_deletion_clamps_sequence_and_pattern_focus() {
+    let mut state = test_state();
+    state.insert_new_pattern();
+    state.focus.row_index = state.get_current_pattern().num_rows.get() - 1;
+    state.delete_focused_pattern().unwrap();
+    assert!(state.undo().unwrap());
+    state.sequence.focus_index = 1;
+    state.focus.row_index = state.get_current_pattern().num_rows.get() - 1;
+    assert!(state.redo().unwrap());
+    assert_eq!(state.sequence.focus_index, 0);
+    assert_eq!(state.focus.row_index, 0);
   }
 
   #[test]
@@ -1584,6 +1696,12 @@ mod tests {
     assert_eq!(state.patterns.len(), 1);
     assert_eq!(state.sequence.loop_region, None);
     assert_eq!(state.focus.row_index, 3);
+    assert!(state.undo().unwrap());
+    assert_eq!(state.sequence.loop_region, Some((0, 2)));
+    assert_eq!(state.sequence.titles.len(), 5);
+    assert!(state.redo().unwrap());
+    assert_eq!(state.sequence.loop_region, None);
+    assert_eq!(state.sequence.titles.len(), 2);
   }
 
   #[test]

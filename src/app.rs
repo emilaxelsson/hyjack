@@ -11,7 +11,7 @@ use ratatui::style::Style;
 use tui_scrollview::ScrollViewState;
 
 use crate::player::{MidiSink, Player};
-use crate::state::edit::SequenceEdit;
+use crate::state::edit::{Event as EditEvent, SequenceEdit};
 use crate::state::editor_settings::EditorSettingFocus;
 use crate::state::instruments::InstrumentIndex;
 use crate::state::pattern::{Effect, Semitone, TrackColumn};
@@ -1199,6 +1199,223 @@ mod tests {
       (player.state().sequence_index, player.state().row_index),
       (0, 0)
     );
+  }
+
+  fn history_with_second_pattern_focused() -> (AppState, Player) {
+    let mut state = crate::state::test_state();
+    state.insert_new_pattern();
+    state.focus.row_index = state.get_current_pattern().num_rows.get() - 1;
+    let mut player = Player::default();
+    player.state_mut().sequence_index = 1;
+    player.state_mut().row_index = state.focus.row_index;
+    (state, player)
+  }
+
+  fn assert_history_clamped(
+    state: &AppState,
+    player: &Player,
+    sequence_scroll: &ScrollViewState,
+    pattern_scroll: &ScrollViewState,
+  ) {
+    assert_eq!(state.sequence().focus_index, 0);
+    assert_eq!(state.focus.row_index, 0);
+    assert_eq!(
+      (player.state().sequence_index, player.state().row_index),
+      (0, 0)
+    );
+    assert_eq!(sequence_scroll.offset().y, 0);
+    assert_eq!(pattern_scroll.offset().y, 0);
+  }
+
+  #[test]
+  fn undoing_pattern_insertion_synchronizes_focus_player_and_viewports() {
+    let (mut state, mut player) = history_with_second_pattern_focused();
+    let mut sequence_scroll = ScrollViewState::default();
+    sequence_scroll.set_offset((0, 10).into());
+    let mut pattern_scroll = ScrollViewState::default();
+    pattern_scroll.set_offset((0, 50).into());
+
+    assert!(
+      traverse_history(
+        HistoryDirection::Undo,
+        &mut state,
+        &mut player,
+        &mut sequence_scroll,
+        &mut pattern_scroll,
+        (1, Size::new(40, 2)),
+      )
+      .unwrap()
+    );
+    assert_history_clamped(&state, &player, &sequence_scroll, &pattern_scroll);
+  }
+
+  #[test]
+  fn redoing_pattern_deletion_synchronizes_focus_player_and_viewports() {
+    let (mut state, mut player) = history_with_second_pattern_focused();
+    state.delete_focused_pattern().unwrap();
+    assert!(state.undo().unwrap());
+    // Return focus and playback to the pattern that redo will remove.
+    state.to_next_sequence_title();
+    state.focus.row_index = state.get_current_pattern().num_rows.get() - 1;
+    player.state_mut().sequence_index = 1;
+    player.state_mut().row_index = state.focus.row_index;
+    let mut sequence_scroll = ScrollViewState::default();
+    sequence_scroll.set_offset((0, 10).into());
+    let mut pattern_scroll = ScrollViewState::default();
+    pattern_scroll.set_offset((0, 50).into());
+    assert!(
+      traverse_history(
+        HistoryDirection::Redo,
+        &mut state,
+        &mut player,
+        &mut sequence_scroll,
+        &mut pattern_scroll,
+        (1, Size::new(40, 2)),
+      )
+      .unwrap()
+    );
+    assert_history_clamped(&state, &player, &sequence_scroll, &pattern_scroll);
+  }
+
+  #[test]
+  fn history_traversal_does_not_change_viewports_for_noops_or_nonstructural_edits() {
+    let mut state = minimal_song();
+    let mut player = Player::default();
+    let mut sequence_scroll = ScrollViewState::default();
+    let mut pattern_scroll = ScrollViewState::default();
+    sequence_scroll.set_offset((0, 5).into());
+    pattern_scroll.set_offset((0, 5).into());
+    let sizes = (1, Size::new(40, 2));
+    assert!(
+      !traverse_history(
+        HistoryDirection::Undo,
+        &mut state,
+        &mut player,
+        &mut sequence_scroll,
+        &mut pattern_scroll,
+        sizes,
+      )
+      .unwrap()
+    );
+    state.rename_song("Edited".to_owned()).unwrap();
+    assert!(
+      traverse_history(
+        HistoryDirection::Undo,
+        &mut state,
+        &mut player,
+        &mut sequence_scroll,
+        &mut pattern_scroll,
+        sizes,
+      )
+      .unwrap()
+    );
+    assert_eq!(sequence_scroll.offset().y, 5);
+    assert_eq!(pattern_scroll.offset().y, 5);
+  }
+
+  #[test]
+  fn history_traversal_is_rejected_during_playback() {
+    let mut state = minimal_song();
+    state.rename_song("Edited".to_owned()).unwrap();
+    assert!(state.undo().unwrap());
+    let mut player = Player::default();
+    let mut sequence_scroll = ScrollViewState::default();
+    let mut pattern_scroll = ScrollViewState::default();
+    player
+      .start(&state, &mut SilentMidiSink, Instant::now())
+      .unwrap();
+    assert!(
+      traverse_history(
+        HistoryDirection::Redo,
+        &mut state,
+        &mut player,
+        &mut sequence_scroll,
+        &mut pattern_scroll,
+        (1, Size::new(40, 2)),
+      )
+      .is_err()
+    );
+    assert_eq!(state.song_title(), "Test song");
+    assert_eq!(state.redo_history().len(), 1);
+  }
+
+  #[test]
+  fn history_traversal_clamps_rows_when_sequence_position_changes_pattern() {
+    let mut state = crate::state::test_state();
+    state.insert_new_pattern();
+    state.edit_focused_sequence(SequenceEdit::MoveUp).unwrap();
+    state.focus.row_index = state.get_current_pattern().num_rows.get() - 1;
+    let mut player = Player::default();
+    player.state_mut().row_index = state.focus.row_index;
+    let mut sequence_scroll = ScrollViewState::default();
+    let mut pattern_scroll = ScrollViewState::default();
+    pattern_scroll.set_offset((0, 50).into());
+
+    assert!(
+      traverse_history(
+        HistoryDirection::Undo,
+        &mut state,
+        &mut player,
+        &mut sequence_scroll,
+        &mut pattern_scroll,
+        (1, Size::new(40, 2)),
+      )
+      .unwrap()
+    );
+    assert_eq!(state.sequence().focus_index, 0);
+    assert_eq!(state.focus.row_index, 0);
+    assert_eq!(player.state().row_index, 0);
+    assert_eq!(pattern_scroll.offset().y, 0);
+  }
+
+  #[test]
+  fn failed_history_traversal_does_not_synchronize() {
+    let mut state = minimal_song();
+    state.insert_new_pattern();
+    state.test_sequence_mut().loop_region = Some((0, 0));
+    let mut player = Player::default();
+    player.state_mut().sequence_index = 10;
+    let mut sequence_scroll = ScrollViewState::default();
+    let mut pattern_scroll = ScrollViewState::default();
+    sequence_scroll.set_offset((0, 10).into());
+    pattern_scroll.set_offset((0, 10).into());
+    assert!(
+      traverse_history(
+        HistoryDirection::Undo,
+        &mut state,
+        &mut player,
+        &mut sequence_scroll,
+        &mut pattern_scroll,
+        (1, Size::new(40, 2)),
+      )
+      .is_err()
+    );
+    assert_eq!(state.undo_history().len(), 1);
+    assert_eq!(player.state().sequence_index, 10);
+    assert_eq!(sequence_scroll.offset().y, 10);
+    assert_eq!(pattern_scroll.offset().y, 10);
+  }
+
+  #[test]
+  fn switching_to_sequence_records_automatic_loop_clear_only_when_needed() {
+    let mut state = minimal_song();
+    state
+      .edit_focused_sequence(SequenceEdit::ExtendLoop)
+      .unwrap();
+    assert_eq!(state.sequence().loop_region, Some((0, 0)));
+    edit_pattern_key(&mut state, KeyEvent::from(KeyCode::F(3)));
+    assert_eq!(state.sequence().loop_region, None);
+    assert_eq!(
+      state.undo_history().last().unwrap().description(),
+      "Clear loop"
+    );
+    let history_len = state.undo_history().len();
+    edit_pattern_key(&mut state, KeyEvent::from(KeyCode::F(3)));
+    assert_eq!(state.undo_history().len(), history_len);
+    assert!(state.undo().unwrap());
+    assert_eq!(state.sequence().loop_region, Some((0, 0)));
+    assert!(state.redo().unwrap());
+    assert_eq!(state.sequence().loop_region, None);
   }
 
   #[test]
@@ -2808,6 +3025,60 @@ fn sync_viewport(
   }
 }
 
+/// Direction in which to traverse the editor's session history.
+#[derive(Clone, Copy)]
+pub enum HistoryDirection {
+  Undo,
+  Redo,
+}
+
+/// Traverse history while stopped and synchronize the player and structural edit viewports.
+pub fn traverse_history(
+  direction: HistoryDirection,
+  state: &mut AppState,
+  player: &mut Player,
+  sequence_scroll_state: &mut ScrollViewState,
+  pattern_scroll_state: &mut ScrollViewState,
+  viewport_sizes: (u16, Size),
+) -> Result<bool> {
+  anyhow::ensure!(
+    player.next_deadline().is_none(),
+    "Cannot traverse history while playing"
+  );
+  let history = match direction {
+    HistoryDirection::Undo => state.undo_history(),
+    HistoryDirection::Redo => state.redo_history(),
+  };
+  // Inspect the entry before replay moves it to the opposite history stack.
+  let structural = history.last().is_some_and(|transaction| {
+    transaction.events().any(|event| {
+      matches!(
+        event,
+        EditEvent::SequenceChanged { .. } | EditEvent::PatternChanged { .. }
+      )
+    })
+  });
+  let changed = match direction {
+    HistoryDirection::Undo => state.undo()?,
+    HistoryDirection::Redo => state.redo()?,
+  };
+  if changed && structural {
+    player.normalize_position(state);
+    sync_viewport(
+      ViewportSync::PatternAndSequence,
+      state,
+      player,
+      sequence_scroll_state,
+      pattern_scroll_state,
+      Viewports {
+        sequence_height: viewport_sizes.0,
+        pattern_size: viewport_sizes.1,
+      },
+    );
+  }
+  Ok(changed)
+}
+
 /// Polls for input until the next playback deadline or the maximum poll timeout.
 ///
 /// In player mode, processes due playback events after polling, even when input
@@ -3014,16 +3285,13 @@ pub fn run_app(
         ViewportSync::None
       };
       if result.delete_pattern {
-        let (sync, error_banner) = confirm_and_delete_pattern(
-          &mut state,
-          &mut player,
-          |title, references| {
+        let (sync, error_banner) =
+          confirm_and_delete_pattern(&mut state, &mut player, |title, references| {
             let question = format!(
-              "Delete pattern {title:?} and all {references} sequence reference(s)? This cannot be undone.\nDelete?"
+              "Delete pattern {title:?} and all {references} sequence reference(s)?\nDelete?"
             );
             session.get_user_confirmation(terminal, keyboard_enhancement_supported, &question)
-          },
-        )?;
+          })?;
         viewport_sync = sync;
         if error_banner.is_some() {
           banner = error_banner;
