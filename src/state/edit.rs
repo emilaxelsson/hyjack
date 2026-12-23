@@ -1,3 +1,40 @@
+//! Edit commands, events, and reversible transactions.
+//!
+//! A [`Command`] describes an edit to a song, pattern slot, or sequence.
+//! [`Command::prepare`] validates it against an [`AppState`] and produces a
+//! [`Transaction`], or `None` if the document would not change. Transactions
+//! contain one or more [`Event`]s with before and after values; their targets
+//! use zero-based indices and do not depend on the editor's current focus.
+//!
+//! [`AppState::execute`] prepares and applies a command, while
+//! [`AppState::apply_transaction`] applies an already prepared transaction.
+//! Application is atomic and rejects stale before values. Successful edits enter
+//! session-only undo history; [`Transaction::inverted`] reverses event order and
+//! values for undo. Transactions also retain optional display and focus context,
+//! which does not change the document events.
+//!
+//! # History locations
+//!
+//! History descriptions capture names and positions at edit time. Displayed rows
+//! and sequence positions are one-based; pattern insertions identify the sequence
+//! entry they follow, and velocity normalization reports the number of changed
+//! slots.
+//!
+//! Undo and redo restore the affected location when it is known. UI slot edits
+//! record the focused sequence occurrence as well as the track and row, even
+//! when a pattern appears multiple times. Sequence edits record positions before
+//! and after the edit; if an entry was removed, focus moves to a nearby remaining
+//! position. A unique sequence title moved to the pool remains focusable there.
+//!
+//! A programmatic slot edit may not identify an occurrence of a repeated pattern.
+//! Likewise, a transaction applied to another state cannot assume its saved
+//! sequence index refers to the same occurrence. Such edits use a location only
+//! when the pattern has a unique occurrence in the target state. If no location
+//! is available or its pattern no longer matches, focus is left unchanged apart
+//! from bounds clamping. Bulk and song-wide edits, including save normalization,
+//! have no single focus location. After a successful undo or redo without a usable
+//! location, the UI shows a banner (see `undo_redo_banner`).
+
 use anyhow::{Result, ensure};
 use nonempty::NonEmpty;
 

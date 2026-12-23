@@ -3385,13 +3385,15 @@ fn handle_history_shortcut(
   Ok(Some(HandleEventResult {
     handled: true,
     banner: changed
-      .then(|| history_focus_banner(state, direction))
+      .then(|| undo_redo_banner(state, direction))
       .flatten(),
     ..Default::default()
   }))
 }
 
-fn history_focus_banner(state: &AppState, direction: HistoryDirection) -> Option<Banner> {
+/// Report undo/redo action when focus location is unavailable; see [`crate::state::edit`]
+/// for the history rules.
+fn undo_redo_banner(state: &AppState, direction: HistoryDirection) -> Option<Banner> {
   let (transaction, action, undo) = match direction {
     HistoryDirection::Undo => (state.redo_history().last(), "Undo", true),
     HistoryDirection::Redo => (state.undo_history().last(), "Redo", false),
