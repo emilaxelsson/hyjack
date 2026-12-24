@@ -8,7 +8,7 @@ use std::{env, fs};
 
 use anyhow::{Context, Result, bail, ensure};
 use hyjack::state::AppState;
-use hyjack::state::pattern::{Effect, Note, Pattern, Slot};
+use hyjack::state::pattern::{Effect, Note, NoteEffect, Pattern, Slot, SongEffect};
 use hyjack::utils::fresh_name;
 use roxmltree::{Document, Node};
 
@@ -87,7 +87,7 @@ fn row_tempo(pattern: &Pattern, row: usize) -> Option<u8> {
         .and_then(Option::as_ref)
         .and_then(Slot::effect)
       {
-        Some(Effect::SetTempo(value)) => Some(Effect::TEMPO_BASE + value.get()),
+        Some(Effect::Song(SongEffect::SetTempo(value))) => Some(Effect::TEMPO_BASE + value.get()),
         _ => None,
       }
     })
@@ -123,8 +123,8 @@ fn collect_row_events(
         note.instrument.0
       );
       let offset = match note.effect {
-        Some(Effect::Delay(value)) => f64::from(value.get()),
-        Some(Effect::Advance(value)) => -f64::from(value.get()),
+        Some(Effect::Note(NoteEffect::Delay(value))) => f64::from(value.get()),
+        Some(Effect::Note(NoteEffect::Advance(value))) => -f64::from(value.get()),
         _ => 0.0,
       };
       events.push(Event {
@@ -596,17 +596,17 @@ mod tests {
       tracks: vec![
         Track {
           notes: vec![
-            note(0, 0, Some(Effect::SetTempo(value(0)))),
+            note(0, 0, Some(Effect::Song(SongEffect::SetTempo(value(0))))),
             None,
-            effect(Effect::SetTempo(value(50))),
-            note(1, 99, Some(Effect::Delay(value(50)))),
+            effect(Effect::Song(SongEffect::SetTempo(value(50)))),
+            note(1, 99, Some(Effect::Note(NoteEffect::Delay(value(50))))),
           ],
         },
         Track {
           notes: vec![
-            effect(Effect::SetTempo(value(20))),
+            effect(Effect::Song(SongEffect::SetTempo(value(20)))),
             None,
-            note(1, 50, Some(Effect::Advance(value(50)))),
+            note(1, 50, Some(Effect::Note(NoteEffect::Advance(value(50))))),
           ],
         },
       ],
@@ -693,7 +693,11 @@ mod tests {
     let mut second = first.clone();
     second.title = "Early".to_owned();
     second.tracks = vec![Track {
-      notes: vec![note(0, 99, Some(Effect::Advance(value(50))))],
+      notes: vec![note(
+        0,
+        99,
+        Some(Effect::Note(NoteEffect::Advance(value(50)))),
+      )],
     }];
     song.patterns.push(second);
     song.sequence.titles =
@@ -749,7 +753,7 @@ mod tests {
     song.patterns.head.num_rows = NonZero::new(7).unwrap();
     song.patterns.head.rows_per_beat = NonZeroU8::new(7).unwrap();
     song.patterns.head.tracks = vec![Track {
-      notes: vec![effect(Effect::SetTempo(value(20))); 7],
+      notes: vec![effect(Effect::Song(SongEffect::SetTempo(value(20)))); 7],
     }];
     let output = convert(&song.snapshot(), TEMPLATE).unwrap();
     let document = Document::parse(&output).unwrap();
@@ -770,10 +774,18 @@ mod tests {
     song.patterns.head.num_rows = NonZero::new(1).unwrap();
     song.patterns.head.tracks = vec![
       Track {
-        notes: vec![note(0, 99, Some(Effect::Advance(value(99))))],
+        notes: vec![note(
+          0,
+          99,
+          Some(Effect::Note(NoteEffect::Advance(value(99)))),
+        )],
       },
       Track {
-        notes: vec![note(1, 99, Some(Effect::Delay(value(99))))],
+        notes: vec![note(
+          1,
+          99,
+          Some(Effect::Note(NoteEffect::Delay(value(99)))),
+        )],
       },
     ];
     let output = convert(&song.snapshot(), TEMPLATE).unwrap();

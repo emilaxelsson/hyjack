@@ -945,7 +945,7 @@ mod tests {
   use super::*;
   use crate::state::edit::Event;
   use crate::state::instruments::{InstrumentIndex, InstrumentMetadata, InstrumentName};
-  use crate::state::pattern::{Effect, Octave, Semitone, Track};
+  use crate::state::pattern::{Effect, NoteEffect, Octave, Semitone, SongEffect, Track};
 
   fn temporary_song_path(name: &str) -> PathBuf {
     let timestamp = std::time::SystemTime::now()
@@ -1053,7 +1053,9 @@ mod tests {
     state.sequence.titles.push("Pattern".to_owned());
     state.sequence.end_of_song = 1;
     focus_slot(&mut state, 1, 3, 1);
-    state.set_focused_note_effect(Some(Effect::Delay(TwoDigits::new(12).unwrap())));
+    state.set_focused_note_effect(Some(Effect::Note(NoteEffect::Delay(
+      TwoDigits::new(12).unwrap(),
+    ))));
     focus_slot(&mut state, 0, 0, 0);
     assert!(state.undo().unwrap());
     assert_focused_slot(&state, (1, 3, 1));
@@ -1075,7 +1077,9 @@ mod tests {
           row_index: 2,
           track_index: 0,
         },
-        edit: SlotEdit::SetEffect(Some(Effect::Delay(TwoDigits::new(12).unwrap()))),
+        edit: SlotEdit::SetEffect(Some(Effect::Note(NoteEffect::Delay(
+          TwoDigits::new(12).unwrap(),
+        )))),
       })
       .unwrap()
       .unwrap();
@@ -1095,7 +1099,9 @@ mod tests {
     source.sequence.end_of_song = 1;
     source.sequence.focus_index = 1;
     source.focus.row_index = 2;
-    source.set_focused_note_effect(Some(Effect::Delay(TwoDigits::new(12).unwrap())));
+    source.set_focused_note_effect(Some(Effect::Note(NoteEffect::Delay(
+      TwoDigits::new(12).unwrap(),
+    ))));
     let transaction = source.undo_history().last().unwrap().clone();
 
     let mut destination = test_state();
@@ -1418,12 +1424,16 @@ mod tests {
     let path = temporary_song_path("save-compact-notes");
     let mut state = test_state();
     let mut note_with_effect = state.patterns[0].get_note(0, 0).unwrap();
-    note_with_effect.effect = Some(Effect::SetTempo(TwoDigits::new(99).unwrap()));
+    note_with_effect.effect = Some(Effect::Song(SongEffect::SetTempo(
+      TwoDigits::new(99).unwrap(),
+    )));
     state.patterns[0].num_rows = NonZero::new(4).unwrap();
     state.patterns[0].tracks[0].notes.extend([
       None,
       Some(Slot::Note(note_with_effect)),
-      Some(Slot::OnlyEffect(Effect::Delay(TwoDigits::new(35).unwrap()))),
+      Some(Slot::OnlyEffect(Effect::Note(NoteEffect::Delay(
+        TwoDigits::new(35).unwrap(),
+      )))),
     ]);
 
     state.save_to_file(&path).unwrap();
@@ -1468,7 +1478,9 @@ mod tests {
       note_slot(&note, 99, 70), // Unknown instrument is unchanged.
       note_slot(&note, 2, 1),   // The midpoint rounds to zero, but a note must stay nonzero.
       None,
-      Some(Slot::OnlyEffect(Effect::Delay(TwoDigits::new(35).unwrap()))),
+      Some(Slot::OnlyEffect(Effect::Note(NoteEffect::Delay(
+        TwoDigits::new(35).unwrap(),
+      )))),
       note_slot(&note, 0, 20), // Equidistant midpoints resolve downward.
     ];
     let loaded = save_and_reload(&mut state, "save-layered");
@@ -1486,7 +1498,7 @@ mod tests {
       assert!(notes[5].is_none());
       assert!(matches!(
         notes[6],
-        Some(Slot::OnlyEffect(Effect::Delay(value))) if value == TwoDigits::new(35).unwrap()
+        Some(Slot::OnlyEffect(Effect::Note(NoteEffect::Delay(value)))) if value == TwoDigits::new(35).unwrap()
       ));
     }
   }
@@ -2503,9 +2515,9 @@ mod tests {
   #[test]
   fn effect_digits_pair_roll_over_and_time_out() {
     for constructor in [
-      Effect::SetTempo as fn(TwoDigits) -> Effect,
-      Effect::Delay,
-      Effect::Advance,
+      (|value| Effect::Song(SongEffect::SetTempo(value))) as fn(TwoDigits) -> Effect,
+      |value| Effect::Note(NoteEffect::Delay(value)),
+      |value| Effect::Note(NoteEffect::Advance(value)),
     ] {
       let mut state = test_state();
       let start = Instant::now();

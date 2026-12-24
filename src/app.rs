@@ -15,7 +15,9 @@ use crate::state::clipboard::{self, Clipboard, SystemClipboard};
 use crate::state::edit::{Event as EditEvent, SequenceEdit};
 use crate::state::editor_settings::EditorSettingFocus;
 use crate::state::instruments::InstrumentIndex;
-use crate::state::pattern::{Effect, PatternPosition, Semitone, TrackColumn};
+use crate::state::pattern::{
+  Effect, NoteEffect, PatternPosition, Semitone, SongEffect, TrackColumn,
+};
 use crate::state::{AppState, DELETE_LAST_SONG_PATTERN_ERROR};
 use crate::terminal::TerminalSession;
 use crate::ui::common::{Component, ComponentAction, UIMode};
@@ -487,9 +489,9 @@ fn handle_edit_pattern_event(
     {
       let value = TwoDigits::new(0).unwrap();
       let effect = match ch.to_ascii_lowercase() {
-        't' => Effect::SetTempo(value),
-        'd' => Effect::Delay(value),
-        'e' => Effect::Advance(value),
+        't' => Effect::Song(SongEffect::SetTempo(value)),
+        'd' => Effect::Note(NoteEffect::Delay(value)),
+        'e' => Effect::Note(NoteEffect::Advance(value)),
         _ => unreachable!(),
       };
       state.set_focused_note_effect(Some(effect));
@@ -620,12 +622,20 @@ mod tests {
     edit_pattern_key(state, KeyEvent::new(code, KeyModifiers::SHIFT));
   }
 
+  fn tempo(value: u8) -> Effect {
+    Effect::Song(SongEffect::SetTempo(TwoDigits::new(value).unwrap()))
+  }
+
+  fn delay(value: u8) -> Effect {
+    Effect::Note(NoteEffect::Delay(TwoDigits::new(value).unwrap()))
+  }
+
+  fn advance(value: u8) -> Effect {
+    Effect::Note(NoteEffect::Advance(TwoDigits::new(value).unwrap()))
+  }
+
   fn example_effects() -> [Effect; 3] {
-    [
-      Effect::SetTempo(TwoDigits::new(20).unwrap()),
-      Effect::Delay(TwoDigits::new(3).unwrap()),
-      Effect::Advance(TwoDigits::new(3).unwrap()),
-    ]
+    [tempo(20), delay(3), advance(3)]
   }
 
   struct FailingMidiSink;
@@ -1511,7 +1521,9 @@ mod tests {
       .unwrap();
     state.focus.row_index = 15;
     state.focus.track_index = 1;
-    state.set_focused_note_effect(Some(Effect::Delay(TwoDigits::new(1).unwrap())));
+    state.set_focused_note_effect(Some(Effect::Note(NoteEffect::Delay(
+      TwoDigits::new(1).unwrap(),
+    ))));
     *state.sequence_focus_mut() = 0;
     state.focus.row_index = 0;
     state.focus.track_index = 0;
@@ -1688,7 +1700,7 @@ mod tests {
     let mut note = crate::state::test_state().patterns()[0]
       .get_note(0, 0)
       .unwrap();
-    note.effect = Some(Effect::Delay(TwoDigits::new(90).unwrap()));
+    note.effect = Some(Effect::Note(NoteEffect::Delay(TwoDigits::new(90).unwrap())));
     state.test_patterns_mut()[0].tracks.push(Track {
       notes: vec![Some(Slot::Note(note))],
     });
@@ -2346,18 +2358,18 @@ mod tests {
     let player = Player::default();
 
     for (key, expected) in [
-      ('T', Some(Effect::SetTempo(TwoDigits::new(0).unwrap()))),
-      ('9', Some(Effect::SetTempo(TwoDigits::new(9).unwrap()))),
-      ('9', Some(Effect::SetTempo(TwoDigits::new(99).unwrap()))),
-      ('d', Some(Effect::Delay(TwoDigits::new(0).unwrap()))),
-      ('3', Some(Effect::Delay(TwoDigits::new(3).unwrap()))),
-      ('0', Some(Effect::Delay(TwoDigits::new(30).unwrap()))),
-      ('E', Some(Effect::Advance(TwoDigits::new(0).unwrap()))),
-      ('0', Some(Effect::Advance(TwoDigits::new(0).unwrap()))),
-      ('9', Some(Effect::Advance(TwoDigits::new(9).unwrap()))),
-      ('t', Some(Effect::SetTempo(TwoDigits::new(0).unwrap()))),
-      ('D', Some(Effect::Delay(TwoDigits::new(0).unwrap()))),
-      ('e', Some(Effect::Advance(TwoDigits::new(0).unwrap()))),
+      ('T', tempo(0)),
+      ('9', tempo(9)),
+      ('9', tempo(99)),
+      ('d', delay(0)),
+      ('3', delay(3)),
+      ('0', delay(30)),
+      ('E', advance(0)),
+      ('0', advance(0)),
+      ('9', advance(9)),
+      ('t', tempo(0)),
+      ('D', delay(0)),
+      ('e', advance(0)),
     ] {
       let result = handle_edit_pattern_event(
         &mut state,
@@ -2369,7 +2381,7 @@ mod tests {
       .unwrap();
       assert!(result.handled);
       let note = state.get_current_pattern().get_note(0, 0).unwrap();
-      assert_eq!(note.effect, expected);
+      assert_eq!(note.effect, Some(expected));
       assert_eq!(note.octave, original.octave);
       assert_eq!(note.semitone, original.semitone);
       assert_eq!(note.instrument, original.instrument);
@@ -2389,7 +2401,7 @@ mod tests {
     assert!(!result.handled);
     assert_eq!(
       state.get_current_pattern().get_note(0, 0).unwrap().effect,
-      Some(Effect::Advance(TwoDigits::new(0).unwrap()))
+      Some(advance(0))
     );
   }
 
@@ -2444,7 +2456,7 @@ mod tests {
     let mut state = test_state();
     let mut note = state.get_current_pattern().get_note(0, 0).unwrap();
     note.effect = None;
-    let effect = Effect::Delay(TwoDigits::new(37).unwrap());
+    let effect = Effect::Note(NoteEffect::Delay(TwoDigits::new(37).unwrap()));
     for row in 0..=2 {
       for track in 0..=1 {
         state.focus.row_index = row;
@@ -2522,7 +2534,9 @@ mod tests {
     state.focus.row_index = 1;
     state.set_focused_note(note);
     state.focus.row_index = 0;
-    state.set_focused_note_effect(Some(Effect::Delay(TwoDigits::new(5).unwrap())));
+    state.set_focused_note_effect(Some(Effect::Note(NoteEffect::Delay(
+      TwoDigits::new(5).unwrap(),
+    ))));
     let other = state.get_current_pattern().get_slot(1, 0);
     state.set_pattern_selection(PatternPosition {
       row_index: 1,
@@ -2592,12 +2606,12 @@ mod tests {
   #[test]
   fn effect_keys_insert_effects_in_empty_cells() {
     for (ch, effect) in [
-      ('t', Effect::SetTempo(TwoDigits::new(0).unwrap())),
-      ('T', Effect::SetTempo(TwoDigits::new(0).unwrap())),
-      ('d', Effect::Delay(TwoDigits::new(0).unwrap())),
-      ('D', Effect::Delay(TwoDigits::new(0).unwrap())),
-      ('e', Effect::Advance(TwoDigits::new(0).unwrap())),
-      ('E', Effect::Advance(TwoDigits::new(0).unwrap())),
+      ('t', tempo(0)),
+      ('T', tempo(0)),
+      ('d', delay(0)),
+      ('D', delay(0)),
+      ('e', advance(0)),
+      ('E', advance(0)),
     ] {
       for (stored_track, virtual_track) in [(false, false), (true, false), (true, true)] {
         let mut state = minimal_song();
@@ -2660,17 +2674,17 @@ mod tests {
     }
     assert_eq!(
       state.get_current_pattern().get_slot(0, 0).unwrap().effect(),
-      Some(Effect::Delay(TwoDigits::new(30).unwrap()))
+      Some(Effect::Note(NoteEffect::Delay(TwoDigits::new(30).unwrap())))
     );
     handle_edit_pattern_element_event(&mut state, KeyEvent::from(KeyCode::Up));
     assert_eq!(
       state.get_current_pattern().get_slot(0, 0).unwrap().effect(),
-      Some(Effect::Delay(TwoDigits::new(31).unwrap()))
+      Some(Effect::Note(NoteEffect::Delay(TwoDigits::new(31).unwrap())))
     );
     handle_edit_pattern_element_event(&mut state, KeyEvent::from(KeyCode::End));
     assert_eq!(
       state.get_current_pattern().get_slot(0, 0).unwrap().effect(),
-      Some(Effect::Delay(TwoDigits::new(99).unwrap()))
+      Some(Effect::Note(NoteEffect::Delay(TwoDigits::new(99).unwrap())))
     );
     state.focus.track_column = TrackColumn::Note;
     handle_edit_pattern_event(
@@ -2683,7 +2697,7 @@ mod tests {
     .unwrap();
     assert_eq!(
       state.get_current_pattern().get_note(0, 0).unwrap().effect,
-      Some(Effect::Delay(TwoDigits::new(99).unwrap()))
+      Some(Effect::Note(NoteEffect::Delay(TwoDigits::new(99).unwrap())))
     );
     assert_eq!(midi.0.len(), 2);
   }
@@ -2707,7 +2721,9 @@ mod tests {
     assert!(matches!(slot, Slot::OnlyEffect(_)));
     assert_eq!(
       slot.effect(),
-      Some(Effect::SetTempo(TwoDigits::new(3).unwrap()))
+      Some(Effect::Song(SongEffect::SetTempo(
+        TwoDigits::new(3).unwrap()
+      )))
     );
   }
 
@@ -2733,7 +2749,9 @@ mod tests {
   #[test]
   fn delete_in_effect_column_clears_effect_only_slot() {
     let mut state = minimal_song();
-    state.set_focused_note_effect(Some(Effect::Delay(TwoDigits::new(20).unwrap())));
+    state.set_focused_note_effect(Some(Effect::Note(NoteEffect::Delay(
+      TwoDigits::new(20).unwrap(),
+    ))));
     state.focus.track_column = TrackColumn::Effect;
     edit_pattern_key(&mut state, KeyEvent::from(KeyCode::Delete));
     assert!(state.get_current_pattern().get_slot(0, 0).is_none());
@@ -2753,7 +2771,9 @@ mod tests {
         } else {
           minimal_song()
         };
-        state.set_focused_note_effect(Some(Effect::Delay(TwoDigits::new(20).unwrap())));
+        state.set_focused_note_effect(Some(Effect::Note(NoteEffect::Delay(
+          TwoDigits::new(20).unwrap(),
+        ))));
         state.focus.track_column = column;
         edit_pattern_key(
           &mut state,
@@ -2883,9 +2903,9 @@ mod tests {
   #[test]
   fn pattern_element_keys_adjust_and_clamp_effects() {
     for constructor in [
-      Effect::SetTempo as fn(TwoDigits) -> Effect,
-      Effect::Delay,
-      Effect::Advance,
+      (|value| Effect::Song(SongEffect::SetTempo(value))) as fn(TwoDigits) -> Effect,
+      |value| Effect::Note(NoteEffect::Delay(value)),
+      |value| Effect::Note(NoteEffect::Advance(value)),
     ] {
       let mut state = crate::state::test_state();
       state.focus.track_column = TrackColumn::Effect;
@@ -3536,7 +3556,9 @@ mod tests {
           row_index: 0,
           track_index: 0,
         },
-        edit: SlotEdit::SetEffect(Some(Effect::Delay(TwoDigits::new(1).unwrap()))),
+        edit: SlotEdit::SetEffect(Some(Effect::Note(NoteEffect::Delay(
+          TwoDigits::new(1).unwrap(),
+        )))),
       })
       .unwrap()
       .unwrap();
@@ -3605,7 +3627,9 @@ mod tests {
   fn history_shortcuts_warn_for_ambiguous_externally_applied_slot_edit() {
     let mut source = minimal_song();
     source.test_sequence_mut().duplicate_focused_title();
-    source.set_focused_note_effect(Some(Effect::Delay(TwoDigits::new(1).unwrap())));
+    source.set_focused_note_effect(Some(Effect::Note(NoteEffect::Delay(
+      TwoDigits::new(1).unwrap(),
+    ))));
     let transaction = source.undo_history().last().unwrap().clone();
     let mut state = minimal_song();
     state.test_sequence_mut().duplicate_focused_title();
@@ -3622,7 +3646,9 @@ mod tests {
   fn history_shortcut_warns_if_recorded_slot_location_no_longer_matches() {
     let mut state = minimal_song();
     state.insert_new_pattern();
-    state.set_focused_note_effect(Some(Effect::Delay(TwoDigits::new(1).unwrap())));
+    state.set_focused_note_effect(Some(Effect::Note(NoteEffect::Delay(
+      TwoDigits::new(1).unwrap(),
+    ))));
     state.test_sequence_mut().titles.swap(0, 1);
     let mut harness = HistoryHarness::new(state, Player::default());
     let (result, _) = harness
@@ -3635,7 +3661,9 @@ mod tests {
   #[test]
   fn history_shortcuts_do_not_warn_for_known_history() {
     let mut state = minimal_song();
-    state.set_focused_note_effect(Some(Effect::Delay(TwoDigits::new(1).unwrap())));
+    state.set_focused_note_effect(Some(Effect::Note(NoteEffect::Delay(
+      TwoDigits::new(1).unwrap(),
+    ))));
     let mut harness = HistoryHarness::new(state, Player::default());
     assert!(
       harness
@@ -3709,7 +3737,9 @@ mod tests {
   fn history_shortcuts_show_banner_when_only_opposite_history_exists() {
     for mode in history_edit_modes() {
       let mut state = minimal_song();
-      state.set_focused_note_effect(Some(Effect::Delay(TwoDigits::new(1).unwrap())));
+      state.set_focused_note_effect(Some(Effect::Note(NoteEffect::Delay(
+        TwoDigits::new(1).unwrap(),
+      ))));
       let mut harness = HistoryHarness::new(state, Player::default());
       harness.assert_empty_history_banner(&mode, redo_shortcut(), "Nothing to redo");
       assert!(harness.state.undo().unwrap());
@@ -3840,7 +3870,9 @@ mod tests {
           track_index: 1,
           row_index: 0,
         },
-        edit: SlotEdit::SetEffect(Some(Effect::Delay(TwoDigits::new(1).unwrap()))),
+        edit: SlotEdit::SetEffect(Some(Effect::Note(NoteEffect::Delay(
+          TwoDigits::new(1).unwrap(),
+        )))),
       })
       .unwrap();
     state

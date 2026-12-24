@@ -1191,6 +1191,7 @@ mod tests {
   use std::num::NonZero;
 
   use super::*;
+  use crate::state::pattern::NoteEffect;
   use crate::state::test_state;
 
   fn target(row_index: usize, track_index: usize) -> SlotTarget {
@@ -1449,7 +1450,7 @@ mod tests {
     state.patterns[0].num_rows = NonZero::new(4).unwrap();
     let snapshot = serde_json::to_string(&state).unwrap();
     // Exercise effect-only and note slots through a complete edit sequence.
-    let effect = Effect::Delay(TwoDigits::new(25).unwrap());
+    let effect = Effect::Note(NoteEffect::Delay(TwoDigits::new(25).unwrap()));
     let slot_target = target(3, 1);
     let mut transactions = Vec::new();
     for edit in [
@@ -1480,7 +1481,7 @@ mod tests {
     assert!(matches!(
       transactions[3].events().next().unwrap(),
       Event::SlotChanged {
-        after: Some(Slot::OnlyEffect(Effect::Delay(value))),
+        after: Some(Slot::OnlyEffect(Effect::Note(NoteEffect::Delay(value)))),
         ..
       } if value.get() == 35
     ));
@@ -1559,7 +1560,9 @@ mod tests {
         Event::SlotChanged {
           target: target(0, 1),
           pattern_title: "Pattern".to_owned(),
-          before: Some(Slot::OnlyEffect(Effect::Delay(TwoDigits::new(1).unwrap()))),
+          before: Some(Slot::OnlyEffect(Effect::Note(NoteEffect::Delay(
+            TwoDigits::new(1).unwrap(),
+          )))),
           after: None,
         },
       ])

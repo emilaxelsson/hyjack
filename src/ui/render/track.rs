@@ -6,7 +6,8 @@ use ratatui::widgets::{Block, Paragraph};
 use tui_scrollview::{ScrollView, ScrollViewState, ScrollbarVisibility};
 
 use crate::state::pattern::{
-  Effect, Octave, Pattern, PatternSelection, Semitone, Slot, Track, TrackColumn,
+  Effect, NoteEffect, Octave, Pattern, PatternSelection, Semitone, Slot, SongEffect, Track,
+  TrackColumn,
 };
 use crate::ui::common::rect_from_origin;
 use crate::ui::render::style::{
@@ -28,9 +29,9 @@ fn tracker_note_text(octave: Octave, semitone: Semitone) -> String {
 fn note_cell_text(slot: &Option<Slot>) -> String {
   if let Some(slot) = slot {
     let effect = match slot.effect() {
-      Some(Effect::SetTempo(tempo)) => format!("T{:02}", tempo.get()),
-      Some(Effect::Delay(delay)) => format!("D{:02}", delay.get()),
-      Some(Effect::Advance(advance)) => format!("E{:02}", advance.get()),
+      Some(Effect::Song(SongEffect::SetTempo(tempo))) => format!("T{:02}", tempo.get()),
+      Some(Effect::Note(NoteEffect::Delay(delay))) => format!("D{:02}", delay.get()),
+      Some(Effect::Note(NoteEffect::Advance(advance))) => format!("E{:02}", advance.get()),
       None => "···".to_owned(),
     };
     let note = match slot.note() {
@@ -225,15 +226,16 @@ mod tests {
 
   #[test]
   fn effects_render_in_the_three_character_column() {
+    let constructors: [(fn(TwoDigits) -> Effect, char); 3] = [
+      (|value| Effect::Song(SongEffect::SetTempo(value)), 'T'),
+      (|value| Effect::Note(NoteEffect::Delay(value)), 'D'),
+      (|value| Effect::Note(NoteEffect::Advance(value)), 'E'),
+    ];
     let mut note = crate::state::test_state()
       .get_current_pattern()
       .get_note(0, 0)
       .unwrap();
-    for (constructor, prefix) in [
-      (Effect::SetTempo as fn(TwoDigits) -> Effect, 'T'),
-      (Effect::Delay, 'D'),
-      (Effect::Advance, 'E'),
-    ] {
+    for (constructor, prefix) in constructors {
       for value in [0, 3, 20, 99] {
         note.effect = Some(constructor(TwoDigits::new(value).unwrap()));
         assert_eq!(
@@ -245,11 +247,7 @@ mod tests {
     note.effect = None;
     assert_eq!(note_cell_text(&Some(Slot::Note(note))), "C-3 00 v50  ···");
     assert_eq!(note_cell_text(&None), "··· ··  ··  ···");
-    for (constructor, prefix) in [
-      (Effect::SetTempo as fn(TwoDigits) -> Effect, 'T'),
-      (Effect::Delay, 'D'),
-      (Effect::Advance, 'E'),
-    ] {
+    for (constructor, prefix) in constructors {
       let slot = Slot::OnlyEffect(constructor(TwoDigits::new(35).unwrap()));
       assert_eq!(
         note_cell_text(&Some(slot)),

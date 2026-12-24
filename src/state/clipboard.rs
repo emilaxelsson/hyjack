@@ -211,7 +211,7 @@ mod tests {
 
   use super::*;
   use crate::state::edit::Command;
-  use crate::state::pattern::{Effect, Octave, Semitone};
+  use crate::state::pattern::{Effect, NoteEffect, Octave, Semitone, SongEffect};
   use crate::utils::TwoDigits;
 
   #[derive(Default)]
@@ -258,7 +258,9 @@ mod tests {
     let mut state: AppState = serde_json::from_str(include_str!("../../tests/test.json")).unwrap();
     *state.sequence_focus_mut() = 0;
     state.focus.row_index = 1;
-    state.set_focused_note_effect(Some(Effect::Delay(TwoDigits::new(37).unwrap())));
+    state.set_focused_note_effect(Some(Effect::Note(NoteEffect::Delay(
+      TwoDigits::new(37).unwrap(),
+    ))));
     state.focus.row_index = 0;
     state.focus.track_index = 0;
     state.set_pattern_selection(PatternPosition {
@@ -283,7 +285,9 @@ mod tests {
           None,
         ],
         vec![
-          Some(Slot::OnlyEffect(Effect::Delay(TwoDigits::new(37).unwrap()))),
+          Some(Slot::OnlyEffect(Effect::Note(NoteEffect::Delay(
+            TwoDigits::new(37).unwrap()
+          )))),
           None
         ],
         vec![None, None],
@@ -294,7 +298,9 @@ mod tests {
   #[test]
   fn copies_only_focused_slot_without_selection() {
     let mut state = crate::state::test_state();
-    state.set_focused_note_effect(Some(Effect::SetTempo(TwoDigits::new(12).unwrap())));
+    state.set_focused_note_effect(Some(Effect::Song(SongEffect::SetTempo(
+      TwoDigits::new(12).unwrap(),
+    ))));
     let mut clipboard = TestClipboard::default();
     copy(&state, &mut clipboard).unwrap();
     assert_eq!(
@@ -357,15 +363,17 @@ mod tests {
   }
 
   fn effect(value: u8) -> Option<Slot> {
-    Some(Slot::OnlyEffect(Effect::Delay(
+    Some(Slot::OnlyEffect(Effect::Note(NoteEffect::Delay(
       TwoDigits::new(value).unwrap(),
-    )))
+    ))))
   }
 
   fn set_effect_at(state: &mut AppState, row: usize, track: usize, value: u8) {
     state.focus.row_index = row;
     state.focus.track_index = track;
-    state.set_focused_note_effect(Some(Effect::Delay(TwoDigits::new(value).unwrap())));
+    state.set_focused_note_effect(Some(Effect::Note(NoteEffect::Delay(
+      TwoDigits::new(value).unwrap(),
+    ))));
   }
 
   fn rectangle(state: &AppState, row: usize, track: usize) -> Vec<Vec<Option<Slot>>> {
@@ -586,7 +594,9 @@ mod tests {
   #[test]
   fn no_op_and_failed_clipboard_operations_preserve_redo() {
     let mut state = crate::state::test_state();
-    state.set_focused_note_effect(Some(Effect::Delay(TwoDigits::new(1).unwrap())));
+    state.set_focused_note_effect(Some(Effect::Note(NoteEffect::Delay(
+      TwoDigits::new(1).unwrap(),
+    ))));
     assert!(state.undo().unwrap());
     let before = state.get_current_pattern().get_slot(0, 0);
     let mut clipboard = TestClipboard::with_slots(vec![vec![None]]);

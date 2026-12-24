@@ -8,7 +8,9 @@ use anyhow::{Result, bail};
 use midir::{MidiOutput, MidiOutputConnection};
 
 use crate::state::AppState;
-use crate::state::pattern::{Effect, Note, Pattern, Slot, midi_pitch_from_octave};
+use crate::state::pattern::{
+  Effect, Note, NoteEffect, Pattern, Slot, SongEffect, midi_pitch_from_octave,
+};
 use crate::terminal::prompt_choice;
 
 const MIDI_CHANNEL: u8 = 0;
@@ -497,7 +499,7 @@ impl Timeline {
 
       for row_index in 0..pattern.num_rows.get() {
         for track in &pattern.tracks {
-          if let Some(Effect::SetTempo(new_bpm)) = track
+          if let Some(Effect::Song(SongEffect::SetTempo(new_bpm))) = track
             .notes
             .get(row_index)
             .and_then(Option::as_ref)
@@ -516,8 +518,8 @@ impl Timeline {
             .and_then(Slot::note)
           {
             let delay = match note.effect {
-              Some(Effect::Delay(delay)) => i128::from(delay.get()),
-              Some(Effect::Advance(delay)) => -i128::from(delay.get()),
+              Some(Effect::Note(NoteEffect::Delay(delay))) => i128::from(delay.get()),
+              Some(Effect::Note(NoteEffect::Advance(delay))) => -i128::from(delay.get()),
               _ => 0,
             };
             notes.push(NoteEvent {
@@ -660,9 +662,9 @@ mod tests {
   fn delay_effect(value: i8) -> Effect {
     let magnitude = TwoDigits::new(value.unsigned_abs()).unwrap();
     if value < 0 {
-      Effect::Advance(magnitude)
+      Effect::Note(NoteEffect::Advance(magnitude))
     } else {
-      Effect::Delay(magnitude)
+      Effect::Note(NoteEffect::Delay(magnitude))
     }
   }
 
@@ -1420,14 +1422,22 @@ mod tests {
   fn timeline_schedules_delays_after_all_row_tempo_effects() {
     let mut state = minimal_song();
     let effects = [
-      Some(Effect::Advance(TwoDigits::new(90).unwrap())),
+      Some(Effect::Note(NoteEffect::Advance(
+        TwoDigits::new(90).unwrap(),
+      ))),
       None,
-      Some(Effect::Delay(TwoDigits::new(0).unwrap())),
-      Some(Effect::Delay(TwoDigits::new(90).unwrap())),
-      Some(Effect::SetTempo(TwoDigits::new(0).unwrap())),
-      Some(Effect::SetTempo(TwoDigits::new(50).unwrap())),
-      Some(Effect::Advance(TwoDigits::new(30).unwrap())),
-      Some(Effect::Delay(TwoDigits::new(30).unwrap())),
+      Some(Effect::Note(NoteEffect::Delay(TwoDigits::new(0).unwrap()))),
+      Some(Effect::Note(NoteEffect::Delay(TwoDigits::new(90).unwrap()))),
+      Some(Effect::Song(SongEffect::SetTempo(
+        TwoDigits::new(0).unwrap(),
+      ))),
+      Some(Effect::Song(SongEffect::SetTempo(
+        TwoDigits::new(50).unwrap(),
+      ))),
+      Some(Effect::Note(NoteEffect::Advance(
+        TwoDigits::new(30).unwrap(),
+      ))),
+      Some(Effect::Note(NoteEffect::Delay(TwoDigits::new(30).unwrap()))),
     ];
     state.test_patterns_mut()[0].tracks = effects
       .into_iter()
@@ -1467,26 +1477,28 @@ mod tests {
     // The last tempo in track order wins (120 BPM, or 125 ms per row).
     state.test_patterns_mut()[0].tracks = vec![
       Track {
-        notes: vec![Some(Slot::OnlyEffect(Effect::SetTempo(
+        notes: vec![Some(Slot::OnlyEffect(Effect::Song(SongEffect::SetTempo(
           TwoDigits::new(0).unwrap(),
-        )))],
+        ))))],
       },
       Track {
         notes: vec![
-          Some(Slot::Note(test_note(Some(Effect::SetTempo(
-            TwoDigits::new(50).unwrap(),
+          Some(Slot::Note(test_note(Some(Effect::Song(
+            SongEffect::SetTempo(TwoDigits::new(50).unwrap()),
           ))))),
-          Some(Slot::OnlyEffect(Effect::Delay(TwoDigits::new(30).unwrap()))),
+          Some(Slot::OnlyEffect(Effect::Note(NoteEffect::Delay(
+            TwoDigits::new(30).unwrap(),
+          )))),
         ],
       },
       Track {
         notes: vec![
-          Some(Slot::OnlyEffect(Effect::SetTempo(
+          Some(Slot::OnlyEffect(Effect::Song(SongEffect::SetTempo(
             TwoDigits::new(20).unwrap(),
-          ))),
-          Some(Slot::OnlyEffect(Effect::Advance(
+          )))),
+          Some(Slot::OnlyEffect(Effect::Note(NoteEffect::Advance(
             TwoDigits::new(30).unwrap(),
-          ))),
+          )))),
         ],
       },
     ];
@@ -1515,7 +1527,7 @@ mod tests {
     state.test_patterns_mut()[0].tracks = [
       delay_effect(-99),
       delay_effect(-1),
-      Effect::Advance(TwoDigits::new(0).unwrap()),
+      Effect::Note(NoteEffect::Advance(TwoDigits::new(0).unwrap())),
       delay_effect(0),
       delay_effect(1),
       delay_effect(99),
@@ -1564,8 +1576,8 @@ mod tests {
     long_pattern.title = "Long".to_owned();
     long_pattern.num_rows = std::num::NonZero::new(1).unwrap();
     long_pattern.rows_per_beat = NonZeroU8::new(1).unwrap();
-    long_pattern.tracks[0].notes = vec![Some(Slot::Note(test_note(Some(Effect::Advance(
-      TwoDigits::new(90).unwrap(),
+    long_pattern.tracks[0].notes = vec![Some(Slot::Note(test_note(Some(Effect::Note(
+      NoteEffect::Advance(TwoDigits::new(90).unwrap()),
     )))))];
     state.test_patterns_mut().push(long_pattern);
     state.test_sequence_mut().titles.push("Long".to_owned());
@@ -1932,7 +1944,9 @@ mod tests {
     });
 
     for (value, bpm) in [(0, 100), (99, 199)] {
-      state.set_focused_note_effect(Some(Effect::SetTempo(TwoDigits::new(value).unwrap())));
+      state.set_focused_note_effect(Some(Effect::Song(SongEffect::SetTempo(
+        TwoDigits::new(value).unwrap(),
+      ))));
       let timeline = Timeline::from_song(&state).unwrap();
       assert_eq!(
         timeline.rows[0][0].duration,
@@ -1948,7 +1962,9 @@ mod tests {
   fn edited_tempo_is_used_for_row_timing_and_survives_serialization() {
     let mut state = crate::state::test_state();
     *state.test_initial_bpm_mut() = NonZeroU8::new(80).unwrap();
-    state.set_focused_note_effect(Some(Effect::SetTempo(TwoDigits::new(0).unwrap())));
+    state.set_focused_note_effect(Some(Effect::Song(SongEffect::SetTempo(
+      TwoDigits::new(0).unwrap(),
+    ))));
     let now = Instant::now();
     state.set_focused_note_effect_digit(2, now);
     state.set_focused_note_effect_digit(0, now);
@@ -1957,7 +1973,9 @@ mod tests {
     let loaded: AppState = serde_json::from_str(&json).unwrap();
     assert_eq!(
       loaded.get_current_pattern().get_note(0, 0).unwrap().effect,
-      Some(Effect::SetTempo(TwoDigits::new(20).unwrap()))
+      Some(Effect::Song(SongEffect::SetTempo(
+        TwoDigits::new(20).unwrap()
+      )))
     );
     let timeline = Timeline::from_song(&loaded).unwrap();
     assert_eq!(timeline.rows[0][0].duration, Duration::from_millis(125));

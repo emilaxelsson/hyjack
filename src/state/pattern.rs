@@ -98,11 +98,25 @@ impl Slot {
   }
 }
 
+/// An effect classified by whether it applies to a note or the song.
+///
+/// The untagged representation preserves the existing effect JSON format, so
+/// note and song effects must have distinct serialized variant names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
 pub enum Effect {
+  Note(NoteEffect),
+  Song(SongEffect),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SongEffect {
   /// Set the tempo to 100 BPM plus the stored value.
   SetTempo(TwoDigits),
+}
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NoteEffect {
   /// Play a note late by 0% through 99% of its row duration.
   ///
   /// Zero specifies the row boundary. The row duration is calculated after tempo effects
@@ -124,7 +138,24 @@ impl Effect {
 
   pub fn value_mut(&mut self) -> &mut TwoDigits {
     match self {
-      Self::SetTempo(value) | Self::Delay(value) | Self::Advance(value) => value,
+      Self::Note(effect) => effect.value_mut(),
+      Self::Song(effect) => effect.value_mut(),
+    }
+  }
+}
+
+impl NoteEffect {
+  fn value_mut(&mut self) -> &mut TwoDigits {
+    match self {
+      Self::Delay(value) | Self::Advance(value) => value,
+    }
+  }
+}
+
+impl SongEffect {
+  fn value_mut(&mut self) -> &mut TwoDigits {
+    match self {
+      Self::SetTempo(value) => value,
     }
   }
 }
@@ -433,22 +464,22 @@ pub fn midi_pitch_from_octave(octave: Octave, semitone: Semitone) -> u8 {
 
 #[cfg(test)]
 mod effect_tests {
-  use super::{Effect, Note, Slot, TwoDigits};
+  use super::{Effect, Note, NoteEffect, Slot, SongEffect, TwoDigits};
 
   #[test]
   fn two_digit_effects_json_round_trip() {
     for value in 0..=99 {
       for (effect, json) in [
         (
-          Effect::SetTempo(TwoDigits::new(value).unwrap()),
+          Effect::Song(SongEffect::SetTempo(TwoDigits::new(value).unwrap())),
           serde_json::json!({ "SetTempo": value }),
         ),
         (
-          Effect::Delay(TwoDigits::new(value).unwrap()),
+          Effect::Note(NoteEffect::Delay(TwoDigits::new(value).unwrap())),
           serde_json::json!({ "Delay": value }),
         ),
         (
-          Effect::Advance(TwoDigits::new(value).unwrap()),
+          Effect::Note(NoteEffect::Advance(TwoDigits::new(value).unwrap())),
           serde_json::json!({ "Advance": value }),
         ),
       ] {
@@ -471,9 +502,18 @@ mod effect_tests {
   #[test]
   fn effect_only_slots_round_trip_and_reject_invalid_values() {
     for (name, effect) in [
-      ("SetTempo", Effect::SetTempo(TwoDigits::new(99).unwrap())),
-      ("Delay", Effect::Delay(TwoDigits::new(99).unwrap())),
-      ("Advance", Effect::Advance(TwoDigits::new(99).unwrap())),
+      (
+        "SetTempo",
+        Effect::Song(SongEffect::SetTempo(TwoDigits::new(99).unwrap())),
+      ),
+      (
+        "Delay",
+        Effect::Note(NoteEffect::Delay(TwoDigits::new(99).unwrap())),
+      ),
+      (
+        "Advance",
+        Effect::Note(NoteEffect::Advance(TwoDigits::new(99).unwrap())),
+      ),
     ] {
       let json = serde_json::json!({ (name): 99 });
       let slot = Slot::OnlyEffect(effect);
@@ -500,8 +540,14 @@ mod effect_tests {
     );
 
     for (name, effect) in [
-      ("Delay", Effect::Delay(TwoDigits::new(35).unwrap())),
-      ("Advance", Effect::Advance(TwoDigits::new(35).unwrap())),
+      (
+        "Delay",
+        Effect::Note(NoteEffect::Delay(TwoDigits::new(35).unwrap())),
+      ),
+      (
+        "Advance",
+        Effect::Note(NoteEffect::Advance(TwoDigits::new(35).unwrap())),
+      ),
     ] {
       let with_delay: Note =
         serde_json::from_str(&format!(r#"{note},"effect":{{"{name}":35}}}}"#)).unwrap();
