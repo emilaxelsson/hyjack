@@ -188,7 +188,7 @@ Editing:
       - `Enter`/`Esc` – Exit edit mode.
       - `Ctrl+Enter` – Copy this note's attributes (octave, velocity and instrument) to the editor settings.
 
-Copy and paste use the system clipboard.
+See the [copy, cut and paste rules](./operation.md#copy-cut-and-paste-in-the-pattern-panel) for details.
 
 When the effect column is focused:
 
@@ -252,6 +252,14 @@ Moving focus to the sequence panel clears the loop region.
   * `Space` – Stop playback
   * `Home` – Restart playback
   * `PgUp`/`PgDown` – Go to the previous/next pattern of the song
+
+
+
+## Clipboard
+
+The copy/paste functionality in Hyjack (see [Pattern panel editing](#pattern-panel)) uses the system clipboard. It can be used to copy/paste content between different Hyjack instances (of matching version) as well.
+
+See also the [copy, cut and paste rules](./operation.md#copy-cut-and-paste-in-the-pattern-panel) for details.
 
 
 
