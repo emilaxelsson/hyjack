@@ -7,7 +7,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
 use super::AppState;
-use super::edit::{Command, RectangleEdit, SlotTarget, Transaction};
+use super::edit::{RectangleEdit, SlotTarget, Transaction, prepare_rectangle_transaction};
 use super::instruments::InstrumentIndex;
 use super::pattern::{Note, PatternPosition, Slot, Velocity};
 
@@ -154,24 +154,6 @@ pub fn read(clipboard: &mut (impl Clipboard + ?Sized)) -> Result<ClipboardSlots>
   ClipboardSlots::decode(&text)
 }
 
-fn prepare_clipboard_edit(
-  state: &AppState,
-  target: SlotTarget,
-  slots: ClipboardSlots,
-  edit: RectangleEdit,
-) -> Result<Option<Transaction>> {
-  let mut transaction = Command::EditRectangle {
-    target,
-    slots,
-    edit,
-  }
-  .prepare(state)?;
-  if let Some(transaction) = &mut transaction {
-    transaction.set_cursor_history_focus(state);
-  }
-  Ok(transaction)
-}
-
 /// Copy the selection (or focused slot), then clear it as one undoable edit.
 pub fn cut(
   state: &mut AppState,
@@ -186,7 +168,7 @@ pub fn cut(
   };
   let text = slots.encode()?;
   // Prepare before writing, but only apply after clipboard ownership succeeds.
-  let transaction = prepare_clipboard_edit(state, target, slots, RectangleEdit::Cut)?;
+  let transaction = prepare_rectangle_transaction(state, target, slots, RectangleEdit::Cut)?;
   write_text(clipboard, text)?;
   if let Some(transaction) = &transaction {
     state.apply_prepared_transaction(transaction)?;
@@ -206,7 +188,7 @@ pub fn paste(
     row_index: state.focus.row_index,
     track_index: state.focus.track_index,
   };
-  let transaction = prepare_clipboard_edit(
+  let transaction = prepare_rectangle_transaction(
     state,
     target,
     slots,
@@ -228,6 +210,7 @@ mod tests {
   use serde_json::json;
 
   use super::*;
+  use crate::state::edit::Command;
   use crate::state::pattern::{Effect, Octave, Semitone};
   use crate::utils::TwoDigits;
 

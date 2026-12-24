@@ -107,12 +107,14 @@ pub enum SlotEdit {
   SetEffectValue(TwoDigits),
 }
 
-/// How a clipboard rectangle changes its destination slots.
+/// How a rectangle changes its destination slots.
 #[derive(Clone, Copy, Debug)]
 pub enum RectangleEdit {
   Cut,
   Replace,
   Mix,
+  /// Remove destination notes, preserving effects; source slots provide the dimensions.
+  RemoveNotes,
 }
 
 /// An edit request, resolved against the current document before it is applied.
@@ -228,6 +230,7 @@ impl Command {
         RectangleEdit::Cut => "Cut slots",
         RectangleEdit::Replace => "Paste slots",
         RectangleEdit::Mix => "Mix-paste slots",
+        RectangleEdit::RemoveNotes => "Remove selected notes",
       },
       Self::EditSequence { edit, .. } => match edit {
         SequenceEdit::MoveUp => "Move sequence title up",
@@ -291,6 +294,24 @@ impl Command {
   }
 }
 
+pub(super) fn prepare_rectangle_transaction(
+  state: &AppState,
+  target: SlotTarget,
+  slots: ClipboardSlots,
+  edit: RectangleEdit,
+) -> Result<Option<Transaction>> {
+  let mut transaction = Command::EditRectangle {
+    target,
+    slots,
+    edit,
+  }
+  .prepare(state)?;
+  if let Some(transaction) = &mut transaction {
+    transaction.set_cursor_history_focus(state);
+  }
+  Ok(transaction)
+}
+
 fn pattern_for_slot_target(state: &AppState, target: SlotTarget) -> Result<&Pattern> {
   let pattern = state
     .patterns
@@ -346,10 +367,14 @@ fn prepare_rectangle_edit(
         ..target
       };
       let before = pattern.get_slot(slot_target.row_index, slot_target.track_index);
-      let after = if matches!(edit, RectangleEdit::Cut) {
-        None
-      } else {
-        source.clone()
+      let after = match edit {
+        RectangleEdit::Cut => None,
+        RectangleEdit::RemoveNotes => {
+          let mut after = before.clone();
+          SlotEdit::RemoveNote.apply(&mut after, state);
+          after
+        }
+        RectangleEdit::Replace | RectangleEdit::Mix => source.clone(),
       };
       if before != after {
         events.push(Event::SlotChanged {

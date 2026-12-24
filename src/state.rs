@@ -15,7 +15,8 @@ use nonempty::NonEmpty;
 use serde::{Deserialize, Serialize};
 
 use crate::state::edit::{
-  Command, HistoryPosition, SequenceEdit, SlotEdit, SlotTarget, Transaction,
+  Command, HistoryPosition, RectangleEdit, SequenceEdit, SlotEdit, SlotTarget, Transaction,
+  prepare_rectangle_transaction,
 };
 use crate::state::editor_settings::EditorSettings;
 use crate::state::instruments::{InstrumentIndex, Instruments};
@@ -746,6 +747,25 @@ impl AppState {
   /// Remove the focused note while preserving its effect.
   pub fn remove_focused_note(&mut self) {
     self.edit_focused_slot(SlotEdit::RemoveNote);
+  }
+
+  /// Remove notes in the selection as one edit, preserving effects.
+  pub fn remove_selected_notes(&mut self) -> Result<Option<Transaction>> {
+    let Some(selection) = self.pattern_selection() else {
+      return Ok(None);
+    };
+    let slots = clipboard::ClipboardSlots::from_state(self)?;
+    let target = SlotTarget {
+      pattern_index: self.get_current_pattern_index(),
+      row_index: *selection.rows().start(),
+      track_index: *selection.tracks().start(),
+    };
+    let transaction =
+      prepare_rectangle_transaction(self, target, slots, RectangleEdit::RemoveNotes)?;
+    if let Some(transaction) = &transaction {
+      self.apply_prepared_transaction(transaction)?;
+    }
+    Ok(transaction)
   }
 
   /// Remove the entire slot at the current pattern focus.

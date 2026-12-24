@@ -179,7 +179,7 @@ Editing:
   * `Ctrl+C` / `Ctrl+X` – Copy / cut the selection, or the whole slot under the cursor if nothing is selected
   * `Ctrl+V` – Paste at the cursor, replacing destination slots, including with empty slots
   * `Ctrl+Shift+V` – Mix-paste at the cursor, leaving destinations unchanged for empty source slots
-  * `Delete` – Remove the current note while keeping its effect, or remove only the effect if the effect column is focused
+  * `Delete` – Remove notes in the selection while keeping their effects; without a selection, remove the current note while keeping its effect, or remove only the effect if the effect column is focused
   * `Ctrl+Delete` – Remove the entire slot, including its effect
   * `Enter` – Edit the focused pattern element. Enters a mode with the following controls:
       - `Up`/`Down` – Increase/decrease value of the focused element

@@ -439,7 +439,9 @@ fn handle_edit_pattern_event(
       handled = true;
     }
     KeyCode::Delete => {
-      if state.focus.track_column == TrackColumn::Effect {
+      if state.pattern_selection().is_some() {
+        state.remove_selected_notes()?;
+      } else if state.focus.track_column == TrackColumn::Effect {
         state.set_focused_note_effect(None);
       } else {
         state.remove_focused_note();
@@ -2436,6 +2438,103 @@ mod tests {
         assert_eq!(slot.effect(), Some(effect));
       }
     }
+  }
+
+  fn selected_notes_fixture() -> (AppState, Effect) {
+    let mut state = test_state();
+    let mut note = state.get_current_pattern().get_note(0, 0).unwrap();
+    note.effect = None;
+    let effect = Effect::Delay(TwoDigits::new(37).unwrap());
+    for row in 0..=2 {
+      for track in 0..=1 {
+        state.focus.row_index = row;
+        state.focus.track_index = track;
+        state.clear_focused_slot();
+      }
+    }
+    for (row, track) in [(0, 1), (2, 1), (3, 1), (0, 2)] {
+      state.focus.row_index = row;
+      state.focus.track_index = track;
+      state.set_focused_note(note.clone());
+    }
+    state.focus.row_index = 0;
+    state.focus.track_index = 1;
+    state.set_focused_note_effect(Some(effect));
+    state.focus.row_index = 1;
+    state.focus.track_index = 0;
+    state.set_focused_note_effect(Some(effect));
+
+    // Select backwards with the cursor on an empty slot in the effect column.
+    state.focus.row_index = 0;
+    state.focus.track_index = 0;
+    state.focus.track_column = TrackColumn::Effect;
+    state.set_pattern_selection(PatternPosition {
+      row_index: 2,
+      track_index: 1,
+    });
+    (state, effect)
+  }
+
+  #[test]
+  fn delete_selection_preserves_effects_and_outside_notes() {
+    let (mut state, effect) = selected_notes_fixture();
+    let original = state.get_current_pattern().clone();
+    let history_len = state.undo_history().len();
+
+    edit_pattern_key(&mut state, KeyEvent::from(KeyCode::Delete));
+
+    let pattern = state.get_current_pattern();
+    assert_eq!(pattern.get_slot(0, 1), Some(Slot::OnlyEffect(effect)));
+    assert_eq!(pattern.get_slot(1, 0), Some(Slot::OnlyEffect(effect)));
+    assert_eq!(pattern.get_slot(2, 1), None);
+    assert_eq!(pattern.get_slot(3, 1), original.get_slot(3, 1));
+    assert_eq!(pattern.get_slot(0, 2), original.get_slot(0, 2));
+    assert!(state.pattern_selection().is_some());
+    assert_eq!(state.undo_history().len(), history_len + 1);
+
+    edit_pattern_key(&mut state, KeyEvent::from(KeyCode::Delete));
+    assert_eq!(state.undo_history().len(), history_len + 1);
+  }
+
+  #[test]
+  fn undo_and_redo_restore_selection_deletion_and_cursor() {
+    let (mut state, _) = selected_notes_fixture();
+    let original = state.get_current_pattern().clone();
+    edit_pattern_key(&mut state, KeyEvent::from(KeyCode::Delete));
+    let deleted = state.get_current_pattern().clone();
+
+    // The cursor is not a changed slot, but undo must still restore its position.
+    state.focus.row_index = 3;
+    state.focus.track_index = 1;
+    assert!(state.undo().unwrap());
+    assert_eq!(state.get_current_pattern(), &original);
+    assert_eq!((state.focus.row_index, state.focus.track_index), (0, 0));
+    assert!(state.redo().unwrap());
+    assert_eq!(state.get_current_pattern(), &deleted);
+  }
+
+  #[test]
+  fn control_delete_with_selection_still_clears_only_focused_slot() {
+    let mut state = test_state();
+    state.focus.row_index = 0;
+    state.focus.track_index = 0;
+    let note = state.get_current_pattern().get_note(0, 0).unwrap();
+    state.focus.row_index = 1;
+    state.set_focused_note(note);
+    state.focus.row_index = 0;
+    state.set_focused_note_effect(Some(Effect::Delay(TwoDigits::new(5).unwrap())));
+    let other = state.get_current_pattern().get_slot(1, 0);
+    state.set_pattern_selection(PatternPosition {
+      row_index: 1,
+      track_index: 0,
+    });
+
+    edit_pattern_key(
+      &mut state,
+      KeyEvent::new(KeyCode::Delete, KeyModifiers::CONTROL),
+    );
+    assert_eq!(state.get_current_pattern().get_slot(0, 0), None);
+    assert_eq!(state.get_current_pattern().get_slot(1, 0), other);
   }
 
   #[test]
