@@ -111,9 +111,10 @@ pub enum SlotEdit {
 #[derive(Clone, Copy, Debug)]
 pub enum RectangleEdit {
   Cut,
+  Clear,
   Replace,
   Mix,
-  /// Remove destination notes, preserving effects; source slots provide the dimensions.
+  /// Remove destination notes and note effects; source slots provide the dimensions.
   RemoveNotes,
 }
 
@@ -228,6 +229,7 @@ impl Command {
       },
       Self::EditRectangle { edit, .. } => match edit {
         RectangleEdit::Cut => "Cut slots",
+        RectangleEdit::Clear => "Clear selected slots",
         RectangleEdit::Replace => "Paste slots",
         RectangleEdit::Mix => "Mix-paste slots",
         RectangleEdit::RemoveNotes => "Remove selected notes",
@@ -368,10 +370,15 @@ fn prepare_rectangle_edit(
       };
       let before = pattern.get_slot(slot_target.row_index, slot_target.track_index);
       let after = match edit {
-        RectangleEdit::Cut => None,
+        RectangleEdit::Cut | RectangleEdit::Clear => None,
         RectangleEdit::RemoveNotes => {
           let mut after = before.clone();
           SlotEdit::RemoveNote.apply(&mut after, state);
+          // Unlike focused-note deletion, selection deletion also removes
+          // note effects from effect-only slots.
+          if matches!(after, Some(Slot::OnlyEffect(Effect::Note(_)))) {
+            after = None;
+          }
           after
         }
         RectangleEdit::Replace | RectangleEdit::Mix => source.clone(),
@@ -810,7 +817,10 @@ impl SlotEdit {
       }
       Self::RemoveNote => {
         if let Some(Slot::Note(note)) = slot {
-          *slot = note.effect.map(Slot::OnlyEffect);
+          *slot = match note.effect {
+            Some(effect @ Effect::Song(_)) => Some(Slot::OnlyEffect(effect)),
+            _ => None,
+          };
         }
       }
       Self::Clear => *slot = None,
@@ -1191,7 +1201,7 @@ mod tests {
   use std::num::NonZero;
 
   use super::*;
-  use crate::state::pattern::NoteEffect;
+  use crate::state::pattern::{NoteEffect, SongEffect};
   use crate::state::test_state;
 
   fn target(row_index: usize, track_index: usize) -> SlotTarget {
@@ -1450,7 +1460,7 @@ mod tests {
     state.patterns[0].num_rows = NonZero::new(4).unwrap();
     let snapshot = serde_json::to_string(&state).unwrap();
     // Exercise effect-only and note slots through a complete edit sequence.
-    let effect = Effect::Note(NoteEffect::Delay(TwoDigits::new(25).unwrap()));
+    let effect = Effect::Song(SongEffect::SetTempo(TwoDigits::new(25).unwrap()));
     let slot_target = target(3, 1);
     let mut transactions = Vec::new();
     for edit in [
@@ -1481,7 +1491,7 @@ mod tests {
     assert!(matches!(
       transactions[3].events().next().unwrap(),
       Event::SlotChanged {
-        after: Some(Slot::OnlyEffect(Effect::Note(NoteEffect::Delay(value)))),
+        after: Some(Slot::OnlyEffect(Effect::Song(SongEffect::SetTempo(value)))),
         ..
       } if value.get() == 35
     ));

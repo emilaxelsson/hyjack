@@ -437,7 +437,11 @@ fn handle_edit_pattern_event(
       handled = true;
     }
     KeyCode::Delete if key.modifiers == KeyModifiers::CONTROL => {
-      state.clear_focused_slot();
+      if state.pattern_selection().is_some() {
+        state.clear_selected_slots()?;
+      } else {
+        state.clear_focused_slot();
+      }
       handled = true;
     }
     KeyCode::Delete => {
@@ -571,7 +575,7 @@ mod tests {
   use crate::state::edit::{Command, SlotEdit, SlotTarget};
   use crate::state::instruments::{InstrumentMetadata, InstrumentName, Instruments};
   use crate::state::minimal_song;
-  use crate::state::pattern::{Effect, Note, Octave, Slot, Track, TrackColumn, Velocity};
+  use crate::state::pattern::{Effect, Note, Octave, Pattern, Slot, Track, TrackColumn, Velocity};
   use crate::utils::NonEmptyExt;
 
   #[derive(Default)]
@@ -2434,7 +2438,7 @@ mod tests {
   }
 
   #[test]
-  fn delete_note_preserves_each_effect_in_non_effect_columns() {
+  fn delete_note_preserves_only_song_effects_in_non_effect_columns() {
     for column in [
       TrackColumn::Note,
       TrackColumn::Instrument,
@@ -2445,14 +2449,16 @@ mod tests {
         state.focus.track_column = column;
         state.set_focused_note_effect(Some(effect));
         edit_pattern_key(&mut state, KeyEvent::from(KeyCode::Delete));
-        let slot = state.get_current_pattern().get_slot(0, 0).unwrap();
-        assert!(matches!(slot, Slot::OnlyEffect(_)));
-        assert_eq!(slot.effect(), Some(effect));
+        let expected = match effect {
+          Effect::Song(_) => Some(Slot::OnlyEffect(effect)),
+          Effect::Note(_) => None,
+        };
+        assert_eq!(state.get_current_pattern().get_slot(0, 0), expected);
       }
     }
   }
 
-  fn selected_notes_fixture() -> (AppState, Effect) {
+  fn selected_notes_fixture() -> AppState {
     let mut state = test_state();
     let mut note = state.get_current_pattern().get_note(0, 0).unwrap();
     note.effect = None;
@@ -2469,12 +2475,20 @@ mod tests {
       state.focus.track_index = track;
       state.set_focused_note(note.clone());
     }
+    // Include both notes and effect-only slots with each effect category.
     state.focus.row_index = 0;
     state.focus.track_index = 1;
     state.set_focused_note_effect(Some(effect));
     state.focus.row_index = 1;
     state.focus.track_index = 0;
     state.set_focused_note_effect(Some(effect));
+    state.focus.row_index = 1;
+    state.focus.track_index = 1;
+    state.set_focused_note_effect(Some(tempo(22)));
+    state.focus.row_index = 2;
+    state.focus.track_index = 0;
+    state.set_focused_note(note);
+    state.set_focused_note_effect(Some(tempo(23)));
 
     // Select backwards with the cursor on an empty slot in the effect column.
     state.focus.row_index = 0;
@@ -2484,23 +2498,30 @@ mod tests {
       row_index: 2,
       track_index: 1,
     });
-    (state, effect)
+    state
+  }
+
+  fn assert_notes_outside_selection_unchanged(state: &AppState, original: &Pattern) {
+    let pattern = state.get_current_pattern();
+    assert_eq!(pattern.get_slot(3, 1), original.get_slot(3, 1));
+    assert_eq!(pattern.get_slot(0, 2), original.get_slot(0, 2));
   }
 
   #[test]
-  fn delete_selection_preserves_effects_and_outside_notes() {
-    let (mut state, effect) = selected_notes_fixture();
+  fn delete_selection_removes_note_effects_and_preserves_song_effects() {
+    let mut state = selected_notes_fixture();
     let original = state.get_current_pattern().clone();
     let history_len = state.undo_history().len();
 
     edit_pattern_key(&mut state, KeyEvent::from(KeyCode::Delete));
 
     let pattern = state.get_current_pattern();
-    assert_eq!(pattern.get_slot(0, 1), Some(Slot::OnlyEffect(effect)));
-    assert_eq!(pattern.get_slot(1, 0), Some(Slot::OnlyEffect(effect)));
+    assert_eq!(pattern.get_slot(0, 1), None);
+    assert_eq!(pattern.get_slot(1, 0), None);
     assert_eq!(pattern.get_slot(2, 1), None);
-    assert_eq!(pattern.get_slot(3, 1), original.get_slot(3, 1));
-    assert_eq!(pattern.get_slot(0, 2), original.get_slot(0, 2));
+    assert_eq!(pattern.get_slot(1, 1), Some(Slot::OnlyEffect(tempo(22))));
+    assert_eq!(pattern.get_slot(2, 0), Some(Slot::OnlyEffect(tempo(23))));
+    assert_notes_outside_selection_unchanged(&state, &original);
     assert!(state.pattern_selection().is_some());
     assert_eq!(state.undo_history().len(), history_len + 1);
 
@@ -2510,7 +2531,7 @@ mod tests {
 
   #[test]
   fn undo_and_redo_restore_selection_deletion_and_cursor() {
-    let (mut state, _) = selected_notes_fixture();
+    let mut state = selected_notes_fixture();
     let original = state.get_current_pattern().clone();
     edit_pattern_key(&mut state, KeyEvent::from(KeyCode::Delete));
     let deleted = state.get_current_pattern().clone();
@@ -2526,29 +2547,37 @@ mod tests {
   }
 
   #[test]
-  fn control_delete_with_selection_still_clears_only_focused_slot() {
-    let mut state = test_state();
-    state.focus.row_index = 0;
-    state.focus.track_index = 0;
-    let note = state.get_current_pattern().get_note(0, 0).unwrap();
-    state.focus.row_index = 1;
-    state.set_focused_note(note);
-    state.focus.row_index = 0;
-    state.set_focused_note_effect(Some(Effect::Note(NoteEffect::Delay(
-      TwoDigits::new(5).unwrap(),
-    ))));
-    let other = state.get_current_pattern().get_slot(1, 0);
-    state.set_pattern_selection(PatternPosition {
-      row_index: 1,
-      track_index: 0,
-    });
+  fn control_delete_clears_selection_as_one_undoable_edit() {
+    let mut state = selected_notes_fixture();
+    let original = state.get_current_pattern().clone();
+    let history_len = state.undo_history().len();
 
     edit_pattern_key(
       &mut state,
       KeyEvent::new(KeyCode::Delete, KeyModifiers::CONTROL),
     );
-    assert_eq!(state.get_current_pattern().get_slot(0, 0), None);
-    assert_eq!(state.get_current_pattern().get_slot(1, 0), other);
+    for row in 0..=2 {
+      for track in 0..=1 {
+        assert_eq!(state.get_current_pattern().get_slot(row, track), None);
+      }
+    }
+    assert_notes_outside_selection_unchanged(&state, &original);
+    assert!(state.pattern_selection().is_some());
+    assert_eq!(state.undo_history().len(), history_len + 1);
+    let cleared = state.get_current_pattern().clone();
+    edit_pattern_key(
+      &mut state,
+      KeyEvent::new(KeyCode::Delete, KeyModifiers::CONTROL),
+    );
+    assert_eq!(state.undo_history().len(), history_len + 1);
+    // Undo restores the original cursor even though its slot was already empty.
+    state.focus.row_index = 3;
+    state.focus.track_index = 1;
+    assert!(state.undo().unwrap());
+    assert_eq!(state.get_current_pattern(), &original);
+    assert_eq!((state.focus.row_index, state.focus.track_index), (0, 0));
+    assert!(state.redo().unwrap());
+    assert_eq!(state.get_current_pattern(), &cleared);
   }
 
   #[test]

@@ -744,13 +744,22 @@ impl AppState {
     self.editor_settings.instrument = note.instrument;
   }
 
-  /// Remove the focused note while preserving its effect.
+  /// Remove the focused note and its note effect, preserving a song effect.
   pub fn remove_focused_note(&mut self) {
     self.edit_focused_slot(SlotEdit::RemoveNote);
   }
 
-  /// Remove notes in the selection as one edit, preserving effects.
+  /// Remove selected notes and note effects as one edit, preserving song effects.
   pub fn remove_selected_notes(&mut self) -> Result<Option<Transaction>> {
+    self.edit_selected_slots(RectangleEdit::RemoveNotes)
+  }
+
+  /// Clear selected slots as one edit.
+  pub fn clear_selected_slots(&mut self) -> Result<Option<Transaction>> {
+    self.edit_selected_slots(RectangleEdit::Clear)
+  }
+
+  fn edit_selected_slots(&mut self, edit: RectangleEdit) -> Result<Option<Transaction>> {
     let Some(selection) = self.pattern_selection() else {
       return Ok(None);
     };
@@ -760,8 +769,7 @@ impl AppState {
       row_index: *selection.rows().start(),
       track_index: *selection.tracks().start(),
     };
-    let transaction =
-      prepare_rectangle_transaction(self, target, slots, RectangleEdit::RemoveNotes)?;
+    let transaction = prepare_rectangle_transaction(self, target, slots, edit)?;
     if let Some(transaction) = &transaction {
       self.apply_prepared_transaction(transaction)?;
     }

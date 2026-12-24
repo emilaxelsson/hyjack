@@ -176,27 +176,28 @@ Instrument number, velocity and effect value can be set using the digit keys.
 Editing:
 
   * Hold `Shift` while using navigation keys to select an inclusive rectangle of rows and whole tracks in the current pattern.
-  * `Ctrl+C` / `Ctrl+X` – Copy / cut the selection, or the whole slot under the cursor if nothing is selected
-  * `Ctrl+V` – Paste at the cursor, replacing destination slots, including with empty slots
-  * `Ctrl+Shift+V` – Mix-paste at the cursor, leaving destinations unchanged for empty source slots
-  * `Delete` – Remove notes in the selection while keeping their effects; without a selection, remove the current note while keeping its effect, or remove only the effect if the effect column is focused
-  * `Ctrl+Delete` – Remove the entire slot, including its effect
+  * `Ctrl+C` / `Ctrl+X` – Copy / cut the selection, or the whole slot under the cursor if nothing is selected.
+  * `Ctrl+V` – Paste at the cursor, replacing destination slots, including with empty slots.
+  * `Ctrl+Shift+V` – Mix-paste at the cursor, leaving destinations unchanged for empty source slots.
+  * `Delete` – Remove selected notes, or remove only the effect if the effect column is focused. See [the deletion rules](./operation.md#deletion-in-the-pattern-panel) for details.
+  * `Ctrl+Delete` – Clear the selected slots including all effects.
   * `Enter` – Edit the focused pattern element. Enters a mode with the following controls:
-      - `Up`/`Down` – Increase/decrease value of the focused element
-      - `PgUp`/`PgDown` – Increase/decrease value by a larger amount
-      - `Home`/`End` – Set the focused element to its minimum/maximum
-      - `Enter`/`Esc` – Exit edit mode
-      - `Ctrl+Enter` – Copy this note's attributes (octave, velocity and instrument) to the editor settings
+      - `Up`/`Down` – Increase/decrease value of the focused element.
+      - `PgUp`/`PgDown` – Increase/decrease value by a larger amount.
+      - `Home`/`End` – Set the focused element to its minimum/maximum.
+      - `Enter`/`Esc` – Exit edit mode.
+      - `Ctrl+Enter` – Copy this note's attributes (octave, velocity and instrument) to the editor settings.
 
 Copy and paste use the system clipboard.
 
 When the effect column is focused:
 
-  * `T` – Set a tempo effect to `T00` (100 BPM) in the effect column
-  * `D` – Set a delay effect to `D00`
-  * `E` – Set an advance effect to `E00`
+  * `T` – Set a tempo effect to `T00` (100 BPM) in the effect column.
+  * `D` – Set a delay effect to `D00`.
+  * `E` – Set an advance effect to `E00`.
   * Use digit keys to edit the value: 00–99 corresponds to 100–199 BPM for tempo,
-    or 0–99% of the row duration for delay and advance
+    or 0–99% of the row duration for delay and advance.
+  * `Delete` – Remove only the effect in the focused slot.
 
 Effects can be entered without a note. Tempo effects still apply; delay and advance have
 no playback effect until a note is added. Inserting or replacing a note preserves any existing effect.
