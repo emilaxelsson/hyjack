@@ -55,7 +55,9 @@ fn converter_writes_a_loadable_stub() {
   assert_eq!(state.song_title(), "Untitled Song");
   assert_eq!(state.get_current_pattern().title, "Pattern 1");
   assert!(state.get_current_pattern().tracks.is_empty());
-  let Instruments::DirectMapped(instruments) = state.instruments();
+  let Instruments::DirectMapped(instruments) = state.instruments() else {
+    panic!("Hydrogen import should use direct mappings");
+  };
   assert_eq!(instruments.len(), 18);
   assert!(instruments[0].velocity_boundaries.is_empty());
 }
@@ -68,7 +70,9 @@ fn converter_imports_layers_with_multiple_samples() {
   )));
   assert_eq!(state.song_title(), "Untitled Song");
   assert_eq!(state.initial_bpm().get(), 120);
-  let Instruments::DirectMapped(instruments) = state.instruments();
+  let Instruments::DirectMapped(instruments) = state.instruments() else {
+    panic!("Hydrogen import should use direct mappings");
+  };
   assert_eq!(instruments.len(), 2);
   assert_eq!(instruments[0].name.0, "Kick");
   assert_eq!(
