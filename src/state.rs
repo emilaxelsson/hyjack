@@ -105,6 +105,7 @@ impl History {
       return;
     };
 
+    // A prior net-zero group has no entry, so its next edit starts at index.
     if self.undo.len() == group.index + 2 && group.target == Some(target) {
       let (previous, next) = self.undo.split_at_mut(group.index + 1);
       match previous[group.index].merge_slot_edit(&next[0]) {

@@ -1040,6 +1040,7 @@ impl Transaction {
       return None;
     }
 
+    // Merge on a copy so a stale or incompatible event cannot partially change history.
     let mut events: Vec<Event> = self.events.iter().cloned().collect();
     if events
       .iter()
@@ -1073,6 +1074,7 @@ impl Transaction {
         events.push(event.clone());
       }
     }
+    // A slot omitted here can be added again later with its original value as before.
     events
       .retain(|event| matches!(event, Event::SlotChanged { before, after, .. } if before != after));
     if let Some(events) = NonEmpty::from_vec(events) {
@@ -1543,6 +1545,8 @@ mod tests {
       small_step: true,
     };
 
+    // The second slot starts at the limit: each direction changes a different
+    // subset after the first slot returns to its original velocity.
     grouped_element_edit(&mut state, target, up);
     assert_eq!(state.undo_history()[0].events().count(), 1);
     grouped_element_edit(&mut state, target, down);
