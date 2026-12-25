@@ -125,7 +125,8 @@ fn draw_track_background(
   );
 }
 
-fn draw_editing_target(
+/// Mark editing targets by adding underlining to the edited elements.
+fn mark_editing_target(
   scroll_view: &mut ScrollView,
   track_index: usize,
   target: PatternElementTarget,
@@ -187,7 +188,7 @@ fn draw_track(
   }
 
   if let Some(target) = editing_target {
-    draw_editing_target(scroll_view, track_index, target);
+    mark_editing_target(scroll_view, track_index, target);
   }
 }
 
