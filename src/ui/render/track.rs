@@ -124,17 +124,22 @@ fn draw_track_background(
 fn mark_editing_target(
   scroll_view: &mut ScrollView,
   track_index: usize,
+  row_index: usize,
+  slot: &Slot,
   target: PatternElementTarget,
 ) {
-  if !target.slots.tracks().contains(&track_index) {
+  let has_element = match target.column {
+    TrackColumn::Effect => slot.effect().is_some(),
+    TrackColumn::Note | TrackColumn::Instrument | TrackColumn::Velocity => slot.note().is_some(),
+  };
+  if !target.slots.rows().contains(&row_index) || !has_element {
     return;
   }
-  let rows = target.slots.rows();
   let area = Rect {
     x: (track_start_offset(track_index) + track_column_offset(&target.column)) as u16,
-    y: *rows.start() as u16,
+    y: row_index as u16,
     width: track_column_width(&target.column),
-    height: (rows.end() - rows.start() + 1) as u16,
+    height: 1,
   };
   // Overlay only the modifier so that text and selection backgrounds remain visible.
   scroll_view.render_widget(
@@ -167,6 +172,7 @@ fn draw_track(
     activity,
     selection.filter(|selection| selection.tracks().contains(&track_index)),
   );
+  let editing_target = editing_target.filter(|target| target.slots.tracks().contains(&track_index));
 
   for row_idx in 0..num_rows {
     let note = track
@@ -180,10 +186,9 @@ fn draw_track(
       height: 1,
     };
     scroll_view.render_widget(Paragraph::new(cell_text), cell_area);
-  }
-
-  if let Some(target) = editing_target {
-    mark_editing_target(scroll_view, track_index, target);
+    if let (Some(target), Some(slot)) = (editing_target, note.as_ref()) {
+      mark_editing_target(scroll_view, track_index, row_idx, slot, target);
+    }
   }
 }
 
