@@ -8,7 +8,10 @@ use std::{env, fs};
 
 use anyhow::{Context, Result, bail, ensure};
 use hyjack::state::AppState;
-use hyjack::state::pattern::{Effect, Note, NoteEffect, Pattern, Slot, SongEffect};
+use hyjack::state::instruments::Instruments;
+use hyjack::state::pattern::{
+  Effect, Note, NoteEffect, Pattern, Slot, SongEffect, midi_pitch_from_octave,
+};
 use hyjack::utils::fresh_name;
 use roxmltree::{Document, Node};
 
@@ -40,7 +43,9 @@ struct Segment {
 
 struct Event {
   time: f64,
-  note: Note,
+  instrument: u32,
+  pitch: u8,
+  velocity: u8,
 }
 
 fn child<'a, 'input>(node: Node<'a, 'input>, name: &str) -> Result<Node<'a, 'input>> {
@@ -99,7 +104,8 @@ fn collect_row_events(
   row: usize,
   time: f64,
   duration: f64,
-  instruments: &[u32],
+  instruments: &Instruments,
+  template_instruments: &[u32],
   events: &mut Vec<Event>,
 ) -> Result<()> {
   for track in &pattern.tracks {
@@ -116,12 +122,18 @@ fn collect_row_events(
         "pattern {:?}, row {row}: invalid note",
         pattern.title
       );
-      ensure!(
-        instruments.get(note.instrument.0 as usize).is_some(),
-        "pattern {:?}, row {row}: no template instrument at index {}",
-        pattern.title,
-        note.instrument.0
-      );
+      let pitch = midi_pitch_from_octave(note.octave, note.semitone);
+      let (program, pitch) = instruments
+        .resolve(note.instrument, pitch)
+        .with_context(|| format!("pattern {:?}, row {row}", pattern.title))?;
+      let instrument = *template_instruments
+        .get(program as usize)
+        .with_context(|| {
+          format!(
+            "pattern {:?}, row {row}: no template instrument at index {program}",
+            pattern.title
+          )
+        })?;
       let offset = match note.effect {
         Some(Effect::Note(NoteEffect::Delay(value))) => f64::from(value.get()),
         Some(Effect::Note(NoteEffect::Advance(value))) => -f64::from(value.get()),
@@ -129,7 +141,9 @@ fn collect_row_events(
       };
       events.push(Event {
         time: (time + duration * offset / 100.0).max(0.0),
-        note: note.clone(),
+        instrument,
+        pitch,
+        velocity: note.midi_velocity(),
       });
     }
   }
@@ -158,7 +172,7 @@ fn finish_pattern_segments(segments: &mut [Segment], title: &str) -> Result<()> 
   Ok(())
 }
 
-fn place_events(segments: &mut [Segment], events: Vec<Event>, instruments: &[u32]) {
+fn place_events(segments: &mut [Segment], events: Vec<Event>) {
   for event in events {
     // Offsets can move notes across tempo slices or pattern boundaries.
     let mut index = segments.partition_point(|segment| segment.end <= event.time);
@@ -183,10 +197,10 @@ fn place_events(segments: &mut [Segment], events: Vec<Event>, instruments: &[u32
     }
     segments[index].notes.push(RenderNote {
       position,
-      instrument: instruments[event.note.instrument.0 as usize],
-      velocity: event.note.midi_velocity(),
-      key: event.note.semitone.0,
-      octave: event.note.octave.0,
+      instrument: event.instrument,
+      velocity: event.velocity,
+      key: event.pitch % 12,
+      octave: event.pitch / 12,
     });
   }
   for segment in segments {
@@ -238,7 +252,15 @@ fn timeline(song: &AppState, instruments: &[u32]) -> Result<Vec<Segment>> {
         });
       }
       let duration = 60.0 / (f64::from(bpm) * f64::from(pattern.rows_per_beat.get()));
-      collect_row_events(pattern, row, time, duration, instruments, &mut events)?;
+      collect_row_events(
+        pattern,
+        row,
+        time,
+        duration,
+        song.instruments(),
+        instruments,
+        &mut events,
+      )?;
       time += duration;
       let segment = segments.last_mut().expect("a row starts a segment");
       segment.rows += 1;
@@ -248,7 +270,7 @@ fn timeline(song: &AppState, instruments: &[u32]) -> Result<Vec<Segment>> {
     finish_pattern_segments(&mut segments[first_segment..], title)?;
   }
 
-  place_events(&mut segments, events, instruments);
+  place_events(&mut segments, events);
   Ok(segments)
 }
 
@@ -745,6 +767,61 @@ mod tests {
     assert!(
       format!("{:#}", convert(&song.snapshot(), &duplicate).unwrap_err()).contains("duplicate")
     );
+  }
+
+  #[test]
+  fn exports_custom_mappings_with_resolved_instruments_and_pitches() {
+    let mut song = song();
+    song.state = AppState::new_stub(
+      "Mapped".to_owned(),
+      NonZeroU8::new(90).unwrap(),
+      serde_json::from_value(serde_json::json!({
+        "CustomMapped": [
+          {
+            "name": "Kit",
+            "velocity_boundaries": [],
+            "mappings": [
+              { "input_max": 37, "target_instrument": 1, "output_start": 90 },
+              { "input_min": 38, "target_instrument": 0, "output_start": 20 }
+            ]
+          },
+          {
+            "name": "Layered",
+            "velocity_boundaries": [0.5],
+            "mappings": [{ "target_instrument": 1, "output_start": 0 }]
+          }
+        ]
+      }))
+      .unwrap(),
+    );
+    let mut second = note(0, 50, None).unwrap();
+    if let Slot::Note(note) = &mut second {
+      note.semitone = Semitone(2);
+    }
+    song.patterns.head.tracks = vec![Track {
+      notes: vec![note(0, 99, None), Some(second), note(1, 0, None)],
+    }];
+    let output = convert(&song.snapshot(), TEMPLATE).unwrap();
+    let document = Document::parse(&output).unwrap();
+    let notes: Vec<_> = child(document.root_element(), "patternList")
+      .unwrap()
+      .descendants()
+      .filter(|node| node.has_tag_name("note"))
+      .collect();
+    assert_eq!(notes.len(), 3);
+    assert_eq!(
+      (text(notes[0], "instrument"), text(notes[0], "key")),
+      ("7", "G7")
+    );
+    assert_eq!(
+      (text(notes[1], "instrument"), text(notes[1], "key")),
+      ("42", "Af-2")
+    );
+    assert_eq!(
+      (text(notes[2], "instrument"), text(notes[2], "key")),
+      ("7", "Cs0")
+    );
+    assert_eq!(text(notes[2], "note_off"), "true");
   }
 
   #[test]

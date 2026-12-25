@@ -120,5 +120,7 @@ errors. Neither the mappings nor their configuration are exposed in the TUI.
 - Step 3: Complete — applied shared resolution to playback and note preview, including
   note-off messages, resolved-program caching, and mapping errors. Build, formatting,
   Clippy, and tests passed.
-- Step 4: Remaining — update Hydrogen export.
+- Step 4: Complete — Hydrogen export resolves mapped programs and pitches, reports
+  missing mappings or template instruments with pattern and row context, and preserves
+  output on failure. Build, formatting, Clippy, and tests passed.
 - Step 5: Remaining — document and verify.

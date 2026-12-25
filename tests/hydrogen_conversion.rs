@@ -179,6 +179,52 @@ fn failed_export_preserves_existing_output() {
 }
 
 #[test]
+fn failed_custom_mapping_export_reports_context_and_preserves_output() {
+  let directory = tempfile::tempdir().unwrap();
+  let input = directory.path().join("input.json");
+  let destination = directory.path().join("output.h2song");
+  let original: serde_json::Value = serde_json::from_str(include_str!("test.json")).unwrap();
+  for (instrument_index, mappings, expected) in [
+    (
+      0,
+      serde_json::json!([{ "input_max": 35, "target_instrument": 0, "output_start": 0 }]),
+      "no mapping for pitch 36",
+    ),
+    (
+      1,
+      serde_json::json!([{ "target_instrument": 0, "output_start": 0 }]),
+      "custom instrument 1 is not configured",
+    ),
+    (
+      0,
+      serde_json::json!([{ "target_instrument": 127, "output_start": 0 }]),
+      "no template instrument at index 127",
+    ),
+  ] {
+    let mut song = original.clone();
+    song["patterns"][0]["tracks"][0]["notes"][0]["instrument"] = instrument_index.into();
+    song["instruments"] = serde_json::json!({
+      "CustomMapped": [{ "name": "Kit", "velocity_boundaries": [], "mappings": mappings }]
+    });
+    fs::write(&input, song.to_string()).unwrap();
+    fs::write(&destination, "original output").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_hyjack-to-hydrogen"))
+      .arg(&input)
+      .arg("-t")
+      .arg(EXAMPLE_TEMPLATE)
+      .arg("-o")
+      .arg(&destination)
+      .output()
+      .unwrap();
+    assert!(!output.status.success());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("pattern \"Intro A\", row 0"), "{error}");
+    assert!(error.contains(expected), "{error}");
+    assert_eq!(fs::read_to_string(&destination).unwrap(), "original output");
+  }
+}
+
+#[test]
 fn failed_output_replacement_cleans_up_temporary_file() {
   let directory = tempfile::tempdir().unwrap();
   let destination = directory.path().join("output.h2song");
