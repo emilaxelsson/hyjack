@@ -1923,6 +1923,8 @@ mod tests {
     let mut stop = test_note(None);
     stop.semitone = Semitone(1);
     stop.velocity = Velocity(0);
+    // The first two notes share an editor instrument but select different programs.
+    // The delayed note uses a different editor instrument but shares the last program.
     state.test_patterns_mut()[0].tracks = vec![
       Track {
         notes: vec![Some(pitched_note(0, 0, None))],
@@ -1948,6 +1950,7 @@ mod tests {
         vec![MIDI_NOTE_OFF, 72, 0],
       ]
     );
+    // A 40% delay in a 125 ms row schedules the last note 50 ms later.
     assert_eq!(
       player.next_deadline(),
       Some(now + Duration::from_millis(50))
