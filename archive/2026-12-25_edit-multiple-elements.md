@@ -77,4 +77,7 @@ Try to isolate the concept of "element editing" (for event handling, rendering, 
 - Step 3: complete. Consecutive transactions for the same element target merge
   their changed slots, discard net-zero events, and retain history boundaries
   and cursor focus. Build, formatting, Clippy, and tests passed.
-- Steps 4–6: remaining.
+- Step 4: complete. Element-editing keys apply to the shared target, retaining
+  selection, focused-note copying, restrictions, and shortcuts. Build,
+  formatting, Clippy, and tests passed.
+- Steps 5–6: remaining.

@@ -12,7 +12,7 @@ use tui_scrollview::ScrollViewState;
 
 use crate::player::{MidiSink, Player};
 use crate::state::clipboard::{self, Clipboard, SystemClipboard};
-use crate::state::edit::{Event as EditEvent, SequenceEdit};
+use crate::state::edit::{ElementEdit, Event as EditEvent, SequenceEdit};
 use crate::state::editor_settings::EditorSettingFocus;
 use crate::state::instruments::InstrumentIndex;
 use crate::state::pattern::{
@@ -2129,7 +2129,7 @@ mod tests {
       KeyEvent::from(KeyCode::Enter),
       KeyEvent::from(KeyCode::Esc),
     ] {
-      let result = handle_edit_pattern_element_event(&mut state, key);
+      let result = handle_edit_pattern_element_event(&mut state, key).unwrap();
       assert!(
         result.handled,
         "pattern element key {key:?} was not handled"
@@ -2705,12 +2705,12 @@ mod tests {
       state.get_current_pattern().get_slot(0, 0).unwrap().effect(),
       Some(Effect::Note(NoteEffect::Delay(TwoDigits::new(30).unwrap())))
     );
-    handle_edit_pattern_element_event(&mut state, KeyEvent::from(KeyCode::Up));
+    handle_edit_pattern_element_event(&mut state, KeyEvent::from(KeyCode::Up)).unwrap();
     assert_eq!(
       state.get_current_pattern().get_slot(0, 0).unwrap().effect(),
       Some(Effect::Note(NoteEffect::Delay(TwoDigits::new(31).unwrap())))
     );
-    handle_edit_pattern_element_event(&mut state, KeyEvent::from(KeyCode::End));
+    handle_edit_pattern_element_event(&mut state, KeyEvent::from(KeyCode::End)).unwrap();
     assert_eq!(
       state.get_current_pattern().get_slot(0, 0).unwrap().effect(),
       Some(Effect::Note(NoteEffect::Delay(TwoDigits::new(99).unwrap())))
@@ -2901,7 +2901,7 @@ mod tests {
       (KeyCode::Up, 60),
       (KeyCode::PageUp, 90),
     ] {
-      handle_edit_pattern_element_event(&mut state, KeyEvent::from(key));
+      handle_edit_pattern_element_event(&mut state, KeyEvent::from(key)).unwrap();
       assert_eq!(
         state.get_current_pattern().get_note(0, 0).unwrap().velocity,
         Velocity(expected)
@@ -2922,7 +2922,7 @@ mod tests {
       state.get_current_pattern().get_note(0, 0).unwrap().velocity,
       Velocity(55)
     );
-    handle_edit_pattern_element_event(&mut state, KeyEvent::from(KeyCode::Up));
+    handle_edit_pattern_element_event(&mut state, KeyEvent::from(KeyCode::Up)).unwrap();
     assert_eq!(
       state.get_current_pattern().get_note(0, 0).unwrap().velocity,
       Velocity(60)
@@ -2954,7 +2954,11 @@ mod tests {
         (KeyCode::PageUp, 99),
         (KeyCode::PageDown, 89),
       ] {
-        assert!(handle_edit_pattern_element_event(&mut state, KeyEvent::from(key)).handled);
+        assert!(
+          handle_edit_pattern_element_event(&mut state, KeyEvent::from(key))
+            .unwrap()
+            .handled
+        );
         let note = state.get_current_pattern().get_note(0, 0).unwrap();
         assert_eq!(
           note.effect,
@@ -2981,14 +2985,14 @@ mod tests {
       KeyCode::Home,
       KeyCode::End,
     ] {
-      handle_edit_pattern_element_event(&mut state, KeyEvent::from(key));
+      handle_edit_pattern_element_event(&mut state, KeyEvent::from(key)).unwrap();
       assert_eq!(
         state.get_current_pattern().get_note(0, 0).unwrap().effect,
         None
       );
     }
     state.remove_focused_note();
-    handle_edit_pattern_element_event(&mut state, KeyEvent::from(KeyCode::Up));
+    handle_edit_pattern_element_event(&mut state, KeyEvent::from(KeyCode::Up)).unwrap();
     assert!(state.get_current_pattern().get_note(0, 0).is_none());
   }
 
@@ -3039,7 +3043,8 @@ mod tests {
     let result = handle_edit_pattern_element_event(
       &mut state,
       KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL),
-    );
+    )
+    .unwrap();
 
     assert!(result.handled);
     assert_eq!(result.new_mode, Some(UIMode::EditPattern));
@@ -3057,7 +3062,8 @@ mod tests {
     let result = handle_edit_pattern_element_event(
       &mut state,
       KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL),
-    );
+    )
+    .unwrap();
 
     assert!(result.handled);
     assert_eq!(state.editor_settings.octave, Octave(3));
@@ -3073,7 +3079,8 @@ mod tests {
     let result = handle_edit_pattern_element_event(
       &mut state,
       KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL),
-    );
+    )
+    .unwrap();
 
     assert!(result.handled);
     assert_eq!(result.new_mode, Some(UIMode::EditPattern));
@@ -3442,6 +3449,218 @@ mod tests {
     state.set_focused_note(state.editor_settings.make_note(Semitone(0)));
     state.focus.track_column = TrackColumn::Note;
     HistoryHarness::new(state, Player::default())
+  }
+
+  #[test]
+  fn selected_element_keys_apply_single_slot_rules_and_undo_atomically() {
+    for reverse in [false, true] {
+      for column in [
+        TrackColumn::Note,
+        TrackColumn::Instrument,
+        TrackColumn::Velocity,
+        TrackColumn::Effect,
+      ] {
+        for key in [
+          KeyCode::Up,
+          KeyCode::Down,
+          KeyCode::PageUp,
+          KeyCode::PageDown,
+          KeyCode::Home,
+          KeyCode::End,
+        ] {
+          let mut state = navigation_song();
+          state.focus.track_column = column;
+          state.set_focused_note_effect(Some(tempo(20)));
+          let mut expected = state.clone();
+          for row in 0..2 {
+            expected.focus.row_index = row;
+            match key {
+              KeyCode::Up => expected.adjust_focused_note(true, true),
+              KeyCode::Down => expected.adjust_focused_note(false, true),
+              KeyCode::PageUp => expected.adjust_focused_note(true, false),
+              KeyCode::PageDown => expected.adjust_focused_note(false, false),
+              KeyCode::Home => expected.set_focused_note_to_bound(false),
+              KeyCode::End => expected.set_focused_note_to_bound(true),
+              _ => unreachable!(),
+            }
+          }
+          state.focus.row_index = usize::from(!reverse);
+          state.set_pattern_selection(PatternPosition {
+            row_index: usize::from(reverse),
+            track_index: 0,
+          });
+          let selection = state.pattern_selection();
+          let before: Vec<_> = (0..2)
+            .map(|row| state.get_current_pattern().get_slot(row, 0))
+            .collect();
+          let history_len = state.undo_history().len();
+          let mut harness = HistoryHarness::new(state, Player::default());
+          let enter = harness.dispatch_pattern(KeyEvent::from(KeyCode::Enter));
+          assert_eq!(enter.new_mode, Some(UIMode::EditPatternElement));
+          assert!(harness.dispatch_element(key).handled);
+          for row in 0..2 {
+            assert_eq!(
+              harness.state.get_current_pattern().get_slot(row, 0),
+              expected.get_current_pattern().get_slot(row, 0),
+              "{reverse:?} {column:?} {key:?} row {row}"
+            );
+          }
+          assert_eq!(harness.state.pattern_selection(), selection);
+          assert_eq!(harness.state.focus.row_index, usize::from(!reverse));
+          assert_eq!(
+            harness.dispatch_element(KeyCode::Esc).new_mode,
+            Some(UIMode::EditPattern)
+          );
+          assert_eq!(harness.state.pattern_selection(), selection);
+          let changed =
+            (0..2).any(|row| harness.state.get_current_pattern().get_slot(row, 0) != before[row]);
+          assert_eq!(
+            harness.state.undo_history().len(),
+            history_len + usize::from(changed)
+          );
+          if changed {
+            harness.dispatch_pattern(undo_shortcut());
+            for row in 0..2 {
+              assert_eq!(
+                harness.state.get_current_pattern().get_slot(row, 0),
+                before[row]
+              );
+            }
+          }
+        }
+      }
+    }
+  }
+
+  #[test]
+  fn selected_element_copy_uses_only_cursor_and_preserves_selection() {
+    for empty_cursor in [false, true] {
+      let mut state = navigation_song();
+      state.focus.row_index = 1;
+      if empty_cursor {
+        state.clear_focused_slot();
+      }
+      state.focus.track_column = TrackColumn::Note;
+      state.set_pattern_selection(PatternPosition {
+        row_index: 0,
+        track_index: 0,
+      });
+      let selected_note = state.get_current_pattern().get_note(1, 0);
+      let initial = state.editor_settings;
+      let selection = state.pattern_selection();
+      let mut harness = HistoryHarness::new(state, Player::default());
+      assert_eq!(
+        harness
+          .dispatch_pattern(KeyEvent::from(KeyCode::Enter))
+          .new_mode,
+        Some(UIMode::EditPatternElement)
+      );
+      let result = harness
+        .dispatch(
+          &UIMode::EditPatternElement,
+          KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL),
+        )
+        .unwrap()
+        .0;
+      assert_eq!(result.new_mode, Some(UIMode::EditPattern));
+      let settings = harness.state.editor_settings;
+      if let Some(note) = selected_note {
+        assert_eq!(
+          (settings.octave, settings.velocity, settings.instrument),
+          (note.octave, note.velocity, note.instrument)
+        );
+      } else {
+        assert_eq!(
+          (settings.octave, settings.velocity, settings.instrument),
+          (initial.octave, initial.velocity, initial.instrument)
+        );
+      }
+      assert_eq!(settings.step, initial.step);
+      assert_eq!(harness.state.pattern_selection(), selection);
+      assert_eq!(harness.state.focus.row_index, 1);
+    }
+  }
+
+  #[test]
+  fn selected_element_edit_with_empty_cursor_groups_adjustments_and_redoes() {
+    let mut state = navigation_song();
+    state.focus.row_index = 1;
+    state.clear_focused_slot();
+    state.focus.track_column = TrackColumn::Note;
+    state.set_pattern_selection(PatternPosition {
+      row_index: 0,
+      track_index: 0,
+    });
+    let selection = state.pattern_selection();
+    let before = state.get_current_pattern().get_slot(0, 0);
+    let history_len = state.undo_history().len();
+    let mut harness = HistoryHarness::new(state, Player::default());
+    assert_eq!(
+      harness
+        .dispatch_pattern(KeyEvent::from(KeyCode::Enter))
+        .new_mode,
+      Some(UIMode::EditPatternElement)
+    );
+    harness.dispatch_element(KeyCode::Up);
+    harness.dispatch_element(KeyCode::Up);
+    let after = harness.state.get_current_pattern().get_slot(0, 0);
+    assert_ne!(before, after);
+    assert_eq!(harness.state.get_current_pattern().get_slot(1, 0), None);
+    assert_eq!(harness.state.undo_history().len(), history_len + 1);
+    assert_eq!(
+      harness.dispatch_element(KeyCode::Enter).new_mode,
+      Some(UIMode::EditPattern)
+    );
+    assert_eq!(harness.state.pattern_selection(), selection);
+    harness.dispatch_pattern(undo_shortcut());
+    assert_eq!(harness.state.get_current_pattern().get_slot(0, 0), before);
+    harness.dispatch_pattern(redo_shortcut());
+    assert_eq!(harness.state.get_current_pattern().get_slot(0, 0), after);
+    assert_eq!(harness.state.focus.row_index, 1);
+  }
+
+  #[test]
+  fn selected_element_edits_respect_dialog_playback_and_history_shortcuts() {
+    let mut state = navigation_song();
+    state.focus.track_column = TrackColumn::Note;
+    state.focus.row_index = 1;
+    state.set_pattern_selection(PatternPosition {
+      row_index: 0,
+      track_index: 0,
+    });
+    let before: Vec<_> = (0..2)
+      .map(|row| state.get_current_pattern().get_slot(row, 0))
+      .collect();
+    let mut harness = HistoryHarness::new(state, Player::default());
+    harness.dialog = Some(pattern_title_dialog(&harness.state));
+    harness.dispatch_element(KeyCode::Up);
+    harness.dialog = None;
+    let player_mode = harness
+      .dispatch_element(KeyCode::Char(' '))
+      .new_mode
+      .unwrap();
+    harness
+      .dispatch(&player_mode, KeyEvent::from(KeyCode::Up))
+      .unwrap();
+    harness
+      .dispatch(&player_mode, KeyEvent::from(KeyCode::Char(' ')))
+      .unwrap();
+    for row in 0..2 {
+      assert_eq!(
+        harness.state.get_current_pattern().get_slot(row, 0),
+        before[row]
+      );
+    }
+    harness.dispatch_element(KeyCode::Up);
+    harness
+      .dispatch(&UIMode::EditPatternElement, undo_shortcut())
+      .unwrap();
+    for row in 0..2 {
+      assert_eq!(
+        harness.state.get_current_pattern().get_slot(row, 0),
+        before[row]
+      );
+    }
   }
 
   #[test]
@@ -3928,7 +4147,10 @@ mod tests {
   }
 }
 
-fn handle_edit_pattern_element_event(state: &mut AppState, key: KeyEvent) -> HandleEventResult {
+fn handle_edit_pattern_element_event(
+  state: &mut AppState,
+  key: KeyEvent,
+) -> Result<HandleEventResult> {
   let mut new_mode: Option<UIMode> = None;
   let mut handled = false;
 
@@ -3946,27 +4168,39 @@ fn handle_edit_pattern_element_event(state: &mut AppState, key: KeyEvent) -> Han
 
   match key.code {
     KeyCode::Up => {
-      state.adjust_focused_note(true, true);
+      state.edit_pattern_elements(ElementEdit::Adjust {
+        increase: true,
+        small_step: true,
+      })?;
       handled = true;
     }
     KeyCode::Down => {
-      state.adjust_focused_note(false, true);
+      state.edit_pattern_elements(ElementEdit::Adjust {
+        increase: false,
+        small_step: true,
+      })?;
       handled = true;
     }
     KeyCode::PageUp => {
-      state.adjust_focused_note(true, false);
+      state.edit_pattern_elements(ElementEdit::Adjust {
+        increase: true,
+        small_step: false,
+      })?;
       handled = true;
     }
     KeyCode::PageDown => {
-      state.adjust_focused_note(false, false);
+      state.edit_pattern_elements(ElementEdit::Adjust {
+        increase: false,
+        small_step: false,
+      })?;
       handled = true;
     }
     KeyCode::Home => {
-      state.set_focused_note_to_bound(false);
+      state.edit_pattern_elements(ElementEdit::SetBound { maximum: false })?;
       handled = true;
     }
     KeyCode::End => {
-      state.set_focused_note_to_bound(true);
+      state.edit_pattern_elements(ElementEdit::SetBound { maximum: true })?;
       handled = true;
     }
     KeyCode::Enter if key.modifiers == KeyModifiers::CONTROL => {
@@ -3983,7 +4217,7 @@ fn handle_edit_pattern_element_event(state: &mut AppState, key: KeyEvent) -> Han
     _ => {}
   }
 
-  HandleEventResult {
+  Ok(HandleEventResult {
     handled,
     quit: false,
     delete_pattern: false,
@@ -3991,7 +4225,7 @@ fn handle_edit_pattern_element_event(state: &mut AppState, key: KeyEvent) -> Han
     banner: None,
     dialog: None,
     viewport_sync: ViewportSync::None,
-  }
+  })
 }
 
 fn handle_edit_settings_event(
@@ -4346,7 +4580,7 @@ fn handle_event(
       context.midi,
       key,
     ),
-    UIMode::EditPatternElement => Ok(handle_edit_pattern_element_event(state, key)),
+    UIMode::EditPatternElement => handle_edit_pattern_element_event(state, key),
     UIMode::EditSequence => {
       let result = handle_edit_sequence_event(state, context.viewports, key);
       // Prevent sequence edits from leaving the stopped playback position outside the song

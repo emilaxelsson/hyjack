@@ -15,8 +15,8 @@ use nonempty::NonEmpty;
 use serde::{Deserialize, Serialize};
 
 use crate::state::edit::{
-  Command, HistoryPosition, RectangleEdit, SequenceEdit, SlotEdit, SlotTarget, Transaction,
-  prepare_rectangle_transaction,
+  Command, ElementEdit, HistoryPosition, RectangleEdit, SequenceEdit, SlotEdit, SlotTarget,
+  Transaction, prepare_rectangle_transaction,
 };
 use crate::state::editor_settings::EditorSettings;
 use crate::state::instruments::{InstrumentIndex, Instruments};
@@ -828,6 +828,14 @@ impl AppState {
         maximum,
       },
     );
+  }
+
+  pub(crate) fn edit_pattern_elements(&mut self, edit: ElementEdit) -> Result<()> {
+    let target = self.pattern_element_target();
+    if let Some(transaction) = (Command::EditElements { target, edit }).prepare(self)? {
+      self.apply_grouped_slot_edit(&transaction, target)?;
+    }
+    Ok(())
   }
 
   pub(crate) fn begin_slot_edit_group(&mut self) {
