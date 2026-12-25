@@ -25,13 +25,8 @@ pub const PANEL_AREA_STYLE: Style = Style::new().bg(PANEL_AREA_BG).fg(DEFAULT_FG
 pub const PATTERN_SELECTION_STYLE: Style = Style::new().bg(Color::Rgb(35, 90, 90));
 pub const SELECTED_FOCUSED_ROW_STYLE: Style = Style::new().bg(Color::Rgb(55, 105, 145));
 pub const SELECTED_INACTIVE_FOCUSED_ROW_STYLE: Style = Style::new().bg(Color::Rgb(68, 102, 108));
-pub const SELECTED_ELEMENT_EDITING_FOCUSED_ROW_STYLE: Style =
-  Style::new().bg(Color::Rgb(140, 110, 45));
 pub const FOCUSED_ROW_BG: Color = Color::Rgb(60, 60, 160);
 pub const FOCUSED_ROW_STYLE: Style = Style::new().bg(FOCUSED_ROW_BG);
-pub const ELEMENT_EDITING_FOCUSED_ROW_BG: Color = Color::Rgb(140, 85, 25);
-pub const ELEMENT_EDITING_FOCUSED_ROW_STYLE: Style =
-  Style::new().bg(ELEMENT_EDITING_FOCUSED_ROW_BG);
 pub const INACTIVE_FOCUSED_ROW_BG: Color = Color::Rgb(80, 80, 120);
 pub const INACTIVE_FOCUSED_ROW_STYLE: Style = Style::new().bg(INACTIVE_FOCUSED_ROW_BG);
 pub const BEHIND_FOCUSED_ROW_STYLE: Style = Style::new().bg(Color::Rgb(48, 48, 120));

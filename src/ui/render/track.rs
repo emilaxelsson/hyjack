@@ -11,8 +11,7 @@ use crate::state::pattern::{
 };
 use crate::ui::common::rect_from_origin;
 use crate::ui::render::style::{
-  ELEMENT_EDITING_FOCUSED_ROW_STYLE, FOCUSED_ROW_STYLE, INACTIVE_FOCUSED_ROW_STYLE,
-  PANEL_AREA_STYLE, PATTERN_SELECTION_STYLE, SELECTED_ELEMENT_EDITING_FOCUSED_ROW_STYLE,
+  FOCUSED_ROW_STYLE, INACTIVE_FOCUSED_ROW_STYLE, PANEL_AREA_STYLE, PATTERN_SELECTION_STYLE,
   SELECTED_FOCUSED_ROW_STYLE, SELECTED_INACTIVE_FOCUSED_ROW_STYLE, SUB_TITLE_STYLE, default_block,
 };
 
@@ -77,8 +76,6 @@ pub enum TrackActivity {
   Inactive,
   /// The pattern panel is active.
   Active,
-  /// An element is being edited in this track.
-  ElementEditing,
 }
 
 impl TrackActivity {
@@ -86,10 +83,8 @@ impl TrackActivity {
     match (self, selected) {
       (Self::Inactive, false) => INACTIVE_FOCUSED_ROW_STYLE,
       (Self::Active, false) => FOCUSED_ROW_STYLE,
-      (Self::ElementEditing, false) => ELEMENT_EDITING_FOCUSED_ROW_STYLE,
       (Self::Inactive, true) => SELECTED_INACTIVE_FOCUSED_ROW_STYLE,
       (Self::Active, true) => SELECTED_FOCUSED_ROW_STYLE,
-      (Self::ElementEditing, true) => SELECTED_ELEMENT_EDITING_FOCUSED_ROW_STYLE,
     }
   }
 }
@@ -202,16 +197,10 @@ pub fn draw_tracks(
   selection: Option<PatternSelection>,
 ) {
   for track_index in 0..track_titles.len() {
-    let track_activity =
-      if editing_target.is_some_and(|target| target.slots.cursor.track_index == track_index) {
-        TrackActivity::ElementEditing
-      } else {
-        activity
-      };
     draw_track(
       scroll_view,
       focused_row_area,
-      track_activity,
+      activity,
       track_index,
       current_pattern,
       selection,

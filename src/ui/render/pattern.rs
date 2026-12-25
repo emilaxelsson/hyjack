@@ -321,8 +321,7 @@ mod tests {
   use super::*;
   use crate::state::pattern::{PatternPosition, TrackColumn};
   use crate::ui::render::style::{
-    INACTIVE_FOCUSED_ROW_BG, PANEL_AREA_BG, PATTERN_SELECTION_STYLE,
-    SELECTED_ELEMENT_EDITING_FOCUSED_ROW_STYLE, SELECTED_FOCUSED_ROW_STYLE,
+    INACTIVE_FOCUSED_ROW_BG, PANEL_AREA_BG, PATTERN_SELECTION_STYLE, SELECTED_FOCUSED_ROW_STYLE,
     SELECTED_INACTIVE_FOCUSED_ROW_STYLE,
   };
 
@@ -400,7 +399,7 @@ mod tests {
       (
         UIMode::EditPatternElement,
         true,
-        SELECTED_ELEMENT_EDITING_FOCUSED_ROW_STYLE.bg.unwrap(),
+        SELECTED_FOCUSED_ROW_STYLE.bg.unwrap(),
       ),
       (
         UIMode::EditSequence,
@@ -414,15 +413,7 @@ mod tests {
       let backend = terminal.backend();
       let buffer = backend.buffer();
       for x in [0, 3, 4, 8, 12, 14, 16, 20, 24, 28, 30] {
-        // Only the second selected track enters element-editing style.
-        let expected_bg = if x >= 16 {
-          selected_focus_bg
-        } else if active {
-          SELECTED_FOCUSED_ROW_STYLE.bg.unwrap()
-        } else {
-          SELECTED_INACTIVE_FOCUSED_ROW_STYLE.bg.unwrap()
-        };
-        assert_eq!(buffer[(x, 5)].bg, expected_bg);
+        assert_eq!(buffer[(x, 5)].bg, selected_focus_bg);
         assert_eq!(
           buffer[(x, 5)].modifier.contains(Modifier::UNDERLINED),
           mode == UIMode::EditPatternElement && (x == 8 || x == 24)
@@ -573,10 +564,7 @@ mod tests {
     let buffer = terminal.backend().buffer();
     assert!(buffer[(24, 5)].modifier.contains(Modifier::UNDERLINED));
     assert!(!buffer[(24, 4)].modifier.contains(Modifier::UNDERLINED));
-    assert_eq!(
-      buffer[(24, 5)].bg,
-      crate::ui::render::style::ELEMENT_EDITING_FOCUSED_ROW_BG
-    );
+    assert_eq!(buffer[(24, 5)].bg, FOCUSED_ROW_BG);
 
     state.set_pattern_selection(PatternPosition {
       row_index: 0,
