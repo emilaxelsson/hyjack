@@ -176,6 +176,7 @@ Instrument number, velocity and effect value can be set using the digit keys.
 Editing:
 
   * Hold `Shift` while using navigation keys to select an inclusive rectangle of rows and whole tracks in the current pattern.
+  * `Esc` – Clear the selection.
   * `Ctrl+C` / `Ctrl+X` – Copy / cut the selection, or the whole slot under the cursor if nothing is selected.
   * `Ctrl+V` – Paste at the cursor, replacing destination slots, including with empty slots.
   * `Ctrl+Shift+V` – Mix-paste at the cursor, leaving destinations unchanged for empty source slots.

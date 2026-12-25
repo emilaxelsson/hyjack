@@ -33,7 +33,7 @@ With an active selection:
 ## Copy, cut and paste in the pattern panel
 
   * Hold `Shift` while navigating to select an inclusive rectangle of rows and tracks within the current pattern. Tracks are always selected full-width.
-  * Navigation without `Shift` clears the selection, as does `Shift+Tab` (previous track).
+  * `Esc` clears the selection, as does navigation without `Shift` or `Shift+Tab` (previous track).
   * `Ctrl+C` copies the selection, or the whole focused slot if nothing is selected. `Ctrl+X` copies and clears the source, including all effects.
   * Copy and cut include empty slots, effect-only slots and all note attributes.
   * Copy, cut and paste do not distinguish between note and song effects; they operate on the entire slot content.

@@ -431,6 +431,10 @@ fn handle_edit_pattern_event(
       new_mode = Some(UIMode::EditSequence);
       handled = true;
     }
+    KeyCode::Esc => {
+      state.clear_pattern_selection();
+      handled = true;
+    }
     KeyCode::Insert if key.modifiers == KeyModifiers::CONTROL => {
       state.insert_new_pattern();
       viewport_sync = ViewportSync::PatternAndSequence;
@@ -2002,6 +2006,30 @@ mod tests {
         );
       }
     }
+  }
+
+  #[test]
+  fn escape_clears_pattern_selection_without_changing_the_document_or_cursor() {
+    let mut state = test_state();
+    select_with_key(&mut state, KeyCode::Down);
+    assert!(state.pattern_selection().is_some());
+    let document = serde_json::to_value(&state).unwrap();
+    let mut harness = HistoryHarness::new(state, Player::default());
+
+    for _ in 0..2 {
+      let result = harness.dispatch_pattern(KeyEvent::from(KeyCode::Esc));
+      assert!(result.handled);
+      assert_eq!(result.new_mode, None);
+      assert!(harness.state.pattern_selection().is_none());
+      assert_eq!(serde_json::to_value(&harness.state).unwrap(), document);
+      assert!(harness.state.undo_history().is_empty());
+      assert!(harness.state.redo_history().is_empty());
+      assert!(!harness.state.has_unsaved_changes());
+    }
+
+    let anchor = PatternPosition::from(&harness.state.focus);
+    select_with_key(&mut harness.state, KeyCode::Down);
+    assert_eq!(harness.state.pattern_selection().unwrap().anchor, anchor);
   }
 
   #[test]
