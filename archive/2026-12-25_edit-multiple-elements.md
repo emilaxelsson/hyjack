@@ -71,4 +71,7 @@ Try to isolate the concept of "element editing" (for event handling, rendering, 
 - Step 1: complete. The shared session-only target resolves the focused column
   and selection or cursor slot; existing input and rendering use it without
   changing single-slot behavior. Build, formatting, Clippy, and tests passed.
-- Steps 2–6: remaining.
+- Step 2: complete. Element adjustments and bounds prepare changed slots as
+  one transaction, retaining the cursor's sequence occurrence and position.
+  Build, formatting, Clippy, and tests passed.
+- Steps 3–6: remaining.
