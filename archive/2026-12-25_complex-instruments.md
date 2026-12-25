@@ -24,10 +24,11 @@ Allow instruments to map different pitches to different target MIDI instruments.
      bounds mean the lowest and highest pitches supported by the editor, respectively.
      For example, an unbounded range with output start 0 is an identity mapping.
    - Reject layered instruments with anything other than one mapping interval, reversed
-     or overlapping ranges, invalid target programs, and ranges whose translated output
-     exceeds the MIDI pitch range. Report an error when a played or exported custom-mapped
-     note has no matching range. Keep existing direct-mapped handling of unknown indices
-     unchanged.
+     or overlapping ranges, gaps between ranges, invalid target programs, and ranges
+     whose translated output exceeds the MIDI pitch range. Allow pitches outside the
+     covered range to remain unmapped, and report an error when a played or exported
+     custom-mapped note has no matching range. Keep existing direct-mapped handling of
+     unknown indices unchanged.
 2. **Implement shared instrument resolution.**
    - Add a resolver in `src/state/instruments.rs` that converts a Hyjack instrument and
      input pitch to a target program and output pitch. Validate custom configuration on
@@ -45,12 +46,76 @@ Allow instruments to map different pitches to different target MIDI instruments.
      Report missing mappings or template instruments with pattern and row context, without
      replacing the output on failure. Leave Hydrogen import direct-mapped.
 5. **Document and verify.**
-   - Document the manual JSON format, inclusive and open-ended range semantics,
-     transposition, velocity-layer restriction, error behavior, and identity mapping in
-     the README.
-   - Add focused tests for JSON round trips and invalid ranges, boundaries and gaps,
+   - Document the manual JSON format, inclusive and open-ended range semantics, contiguous
+     intervals, transposition, velocity-layer restriction, error behavior, and identity
+     mapping in the README.
+   - Add focused tests for JSON round trips, invalid ranges, boundaries, rejected internal
+     gaps and allowed uncovered outer pitches,
      translated pitches and identity ranges, mixed layered and unlayered custom instruments,
      rejection of layered instruments without exactly one interval, velocity editing,
      unchanged direct mapping, playback and preview including note-off and program caching,
      and Hydrogen export including missing targets and failure-safe output.
    - Run `cargo build`, `cargo +nightly fmt`, `cargo clippy`, and `cargo test`.
+
+## JSON representation and resolution rules
+
+The existing externally tagged `DirectMapped` representation remains unchanged.
+`CustomMapped` is the alternative tag and contains an array whose positions are Hyjack
+instrument indices:
+
+```json
+{
+  "instruments": {
+    "CustomMapped": [
+      {
+        "name": "Drum kit",
+        "velocity_boundaries": [],
+        "mappings": [
+          { "input_max": 35, "target_instrument": 0, "output_start": 36 },
+          { "input_min": 36, "input_max": 71, "target_instrument": 1, "output_start": 36 }
+        ]
+      },
+      {
+        "name": "Layered instrument",
+        "velocity_boundaries": [0.2, 0.4, 0.8],
+        "mappings": [
+          { "target_instrument": 2, "output_start": 0 }
+        ]
+      }
+    ]
+  }
+}
+```
+
+Each mapping requires integer `target_instrument` and `output_start` fields in the
+MIDI range 0-127. The optional inclusive integer `input_min` and `input_max` bounds
+must be in the editor's range 0-107; omitted or null bounds default to 0 and 107,
+respectively. The translated pitch is `output_start + input_pitch - input_min`,
+where `input_min` is the effective lower bound. Thus an unbounded interval with
+`output_start: 0` is an identity mapping. A mapping is invalid if its effective
+lower bound exceeds its upper bound, or if its translated upper pitch exceeds 127.
+
+Mappings within an instrument may be listed in any order. When ordered by input pitch,
+their inclusive ranges must not overlap, and each range after the first must start
+exactly one pitch above the previous range's upper bound. Pitches below the first range
+or above the last range may remain unmapped; an unlayered instrument may even have an
+empty mapping list. A note outside the covered range, or referring to an absent custom
+instrument, must produce an error during playback, preview, or export. Otherwise the
+matching mapping supplies the zero-based MIDI program and translated pitch. Export uses
+that program as the template instrument's list position. The existing direct-mapped
+behavior, including unknown indices, remains unchanged.
+
+`name` and `velocity_boundaries` have the same meanings as for `DirectMapped`.
+Custom velocity boundaries must be strictly increasing numbers between 0.0 and 1.0.
+Empty boundaries select full velocity resolution; nonempty boundaries select the
+existing layered velocity behavior and require exactly one mapping interval.
+Validate custom configuration on every deserialization path and report actionable
+errors. Neither the mappings nor their configuration are exposed in the TUI.
+
+## Status
+
+- Step 1: Complete — JSON representation and resolution rules defined above.
+- Step 2: Remaining — implement shared instrument resolution.
+- Step 3: Remaining — apply mapping during playback and note preview.
+- Step 4: Remaining — update Hydrogen export.
+- Step 5: Remaining — document and verify.
