@@ -544,7 +544,7 @@ fn handle_edit_pattern_event(
         note.velocity = state
           .instruments()
           .snap_velocity(note.instrument, note.velocity);
-        player.emit_note_on(&note, midi)?;
+        player.emit_note_on(state.instruments(), &note, midi)?;
         let history_len = state.undo_history().len();
         state.set_focused_note(note);
         state.step_rows();
@@ -2956,6 +2956,55 @@ mod tests {
         vec![MIDI_PROGRAM_CHANGE, note.instrument.0],
         vec![MIDI_NOTE_ON, 36, note.midi_velocity()],
       ]
+    );
+  }
+
+  #[test]
+  fn inserting_custom_mapped_note_previews_resolved_pitch_and_rejects_unmapped() {
+    let mut state = minimal_song();
+    *state.test_instruments_mut() = serde_json::from_value(serde_json::json!({
+      "CustomMapped": [{
+        "name": "Mapped",
+        "velocity_boundaries": [],
+        "mappings": [
+          {"input_min": 36, "input_max": 36, "target_instrument": 9, "output_start": 70}
+        ]
+      }]
+    }))
+    .unwrap();
+    let mut midi = RecordingMidiSink(Vec::new());
+    let mut scroll = ScrollViewState::default();
+    let player = Player::default();
+
+    handle_edit_pattern_event(
+      &mut state,
+      &mut scroll,
+      &player,
+      &mut midi,
+      KeyEvent::from(KeyCode::Char('a')),
+    )
+    .unwrap();
+    assert_eq!(midi.0[0], vec![MIDI_PROGRAM_CHANGE, 9]);
+    assert_eq!(midi.0[1][..2], [MIDI_NOTE_ON, 70]);
+    assert_eq!(
+      state.get_current_pattern().get_note(0, 0).unwrap().semitone,
+      Semitone(0)
+    );
+
+    let error = handle_edit_pattern_event(
+      &mut state,
+      &mut scroll,
+      &player,
+      &mut midi,
+      KeyEvent::from(KeyCode::Char('w')),
+    )
+    .err()
+    .unwrap();
+    assert!(error.to_string().contains("no mapping for pitch 37"));
+    assert_eq!(midi.0.len(), 2);
+    assert_eq!(
+      state.get_current_pattern().get_note(0, 0).unwrap().semitone,
+      Semitone(0)
     );
   }
 

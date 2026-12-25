@@ -8,6 +8,7 @@ use anyhow::{Result, bail};
 use midir::{MidiOutput, MidiOutputConnection};
 
 use crate::state::AppState;
+use crate::state::instruments::Instruments;
 use crate::state::pattern::{
   Effect, Note, NoteEffect, Pattern, Slot, SongEffect, midi_pitch_from_octave,
 };
@@ -169,9 +170,14 @@ impl Player {
     &mut self.state
   }
 
-  pub fn emit_note_on(&self, note: &Note, midi: &mut dyn MidiSink) -> Result<()> {
-    let message = note_message(note);
-    midi.send(&[MIDI_PROGRAM_CHANGE | MIDI_CHANNEL, note.instrument.0])?;
+  pub fn emit_note_on(
+    &self,
+    instruments: &Instruments,
+    note: &Note,
+    midi: &mut dyn MidiSink,
+  ) -> Result<()> {
+    let (program, message) = note_message(instruments, note)?;
+    midi.send(&[MIDI_PROGRAM_CHANGE | MIDI_CHANNEL, program])?;
     midi.send(&message)
   }
 
@@ -377,7 +383,7 @@ impl Playback {
         let event_index = scheduled.event_index;
         let next_cycle = scheduled.cycle + 1;
         let repeats = self.timeline.in_loop(event.sequence_index);
-        self.play_note(note, midi)?;
+        self.play_note(song.instruments(), note, midi)?;
         self.pending_notes.pop();
         if repeats {
           self
@@ -428,9 +434,13 @@ impl Playback {
     })
   }
 
-  fn play_note(&mut self, note: &Note, midi: &mut dyn MidiSink) -> Result<()> {
-    let message = note_message(note);
-    let program = note.instrument.0;
+  fn play_note(
+    &mut self,
+    instruments: &Instruments,
+    note: &Note,
+    midi: &mut dyn MidiSink,
+  ) -> Result<()> {
+    let (program, message) = note_message(instruments, note)?;
     if self.last_program != Some(program) {
       midi.send(&[MIDI_PROGRAM_CHANGE | MIDI_CHANNEL, program])?;
       self.last_program = Some(program);
@@ -441,15 +451,16 @@ impl Playback {
 }
 
 /// The caller must select the instrument before sending either kind of note message.
-fn note_message(note: &Note) -> [u8; 3] {
-  let pitch = midi_pitch_from_octave(note.octave, note.semitone);
+fn note_message(instruments: &Instruments, note: &Note) -> Result<(u8, [u8; 3])> {
+  let input_pitch = midi_pitch_from_octave(note.octave, note.semitone);
+  let (program, pitch) = instruments.resolve(note.instrument, input_pitch)?;
   let velocity = note.midi_velocity();
   let status = if velocity == 0 {
     MIDI_NOTE_OFF
   } else {
     MIDI_NOTE_ON
   };
-  [status | MIDI_CHANNEL, pitch, velocity]
+  Ok((program, [status | MIDI_CHANNEL, pitch, velocity]))
 }
 
 fn row_duration(bpm: NonZeroU8, rows_per_beat: NonZeroU8) -> Duration {
@@ -1821,7 +1832,9 @@ mod tests {
       effect: None,
     };
 
-    player.emit_note_on(&note, &mut midi).unwrap();
+    player
+      .emit_note_on(minimal_song().instruments(), &note, &mut midi)
+      .unwrap();
 
     assert_eq!(
       midi.0,
@@ -1836,12 +1849,133 @@ mod tests {
     let mut note = test_note(None);
     note.velocity = Velocity(0);
 
-    player.emit_note_on(&note, &mut midi).unwrap();
+    player
+      .emit_note_on(minimal_song().instruments(), &note, &mut midi)
+      .unwrap();
 
     assert_eq!(
       midi.0,
       vec![vec![MIDI_PROGRAM_CHANGE, 0], vec![MIDI_NOTE_OFF, 36, 0]]
     );
+  }
+
+  fn custom_instruments() -> Instruments {
+    serde_json::from_value(serde_json::json!({
+      "CustomMapped": [
+        {
+          "name": "Split",
+          "velocity_boundaries": [],
+          "mappings": [
+            {"input_min": 36, "input_max": 36, "target_instrument": 5, "output_start": 60},
+            {"input_min": 37, "input_max": 37, "target_instrument": 7, "output_start": 72}
+          ]
+        },
+        {
+          "name": "Shared program",
+          "velocity_boundaries": [],
+          "mappings": [
+            {"input_min": 36, "input_max": 36, "target_instrument": 7, "output_start": 80}
+          ]
+        }
+      ]
+    }))
+    .unwrap()
+  }
+
+  #[test]
+  fn preview_resolves_note_on_and_off_and_reports_missing_mappings() {
+    let instruments = custom_instruments();
+    let mut midi = RecordingMidiSink(Vec::new());
+    let player = Player::default();
+    let mut note = test_note(None);
+
+    player.emit_note_on(&instruments, &note, &mut midi).unwrap();
+    note.semitone = Semitone(1);
+    note.velocity = Velocity(0);
+    player.emit_note_on(&instruments, &note, &mut midi).unwrap();
+    assert_eq!(
+      midi.0,
+      vec![
+        vec![MIDI_PROGRAM_CHANGE, 5],
+        vec![MIDI_NOTE_ON, 60, 64],
+        vec![MIDI_PROGRAM_CHANGE, 7],
+        vec![MIDI_NOTE_OFF, 72, 0],
+      ]
+    );
+
+    note.semitone = Semitone(2);
+    let error = player
+      .emit_note_on(&instruments, &note, &mut midi)
+      .unwrap_err();
+    assert!(error.to_string().contains("no mapping for pitch 38"));
+    note.instrument = InstrumentIndex(2);
+    let error = player
+      .emit_note_on(&instruments, &note, &mut midi)
+      .unwrap_err();
+    assert!(error.to_string().contains("not configured"));
+    assert_eq!(midi.0.len(), 4);
+  }
+
+  #[test]
+  fn playback_resolves_pitches_and_caches_target_programs() {
+    let mut state = minimal_song();
+    *state.test_instruments_mut() = custom_instruments();
+    let mut stop = test_note(None);
+    stop.semitone = Semitone(1);
+    stop.velocity = Velocity(0);
+    state.test_patterns_mut()[0].tracks = vec![
+      Track {
+        notes: vec![Some(pitched_note(0, 0, None))],
+      },
+      Track {
+        notes: vec![Some(Slot::Note(stop))],
+      },
+      Track {
+        notes: vec![Some(pitched_note(0, 1, Some(40)))],
+      },
+    ];
+    let mut midi = RecordingMidiSink(Vec::new());
+    let mut player = Player::default();
+    let now = Instant::now();
+
+    player.start(&state, &mut midi, now).unwrap();
+    assert_eq!(
+      midi.0,
+      vec![
+        vec![MIDI_PROGRAM_CHANGE, 5],
+        vec![MIDI_NOTE_ON, 60, 64],
+        vec![MIDI_PROGRAM_CHANGE, 7],
+        vec![MIDI_NOTE_OFF, 72, 0],
+      ]
+    );
+    assert_eq!(
+      player.next_deadline(),
+      Some(now + Duration::from_millis(50))
+    );
+    player
+      .tick(&state, &mut midi, now + Duration::from_millis(50))
+      .unwrap();
+    assert_eq!(midi.0.last().unwrap(), &vec![MIDI_NOTE_ON, 80, 64]);
+    assert_eq!(midi.0.len(), 5);
+  }
+
+  #[test]
+  fn playback_propagates_missing_mapping_at_scheduled_time() {
+    let mut state = minimal_song();
+    *state.test_instruments_mut() = custom_instruments();
+    state.test_patterns_mut()[0].tracks = vec![Track {
+      notes: vec![Some(pitched_note(2, 0, Some(40)))],
+    }];
+    let mut midi = RecordingMidiSink(Vec::new());
+    let mut player = Player::default();
+    let now = Instant::now();
+    player.start(&state, &mut midi, now).unwrap();
+
+    let error = player
+      .tick(&state, &mut midi, now + Duration::from_millis(50))
+      .unwrap_err();
+    assert!(error.to_string().contains("no mapping for pitch 38"));
+    assert!(midi.0.is_empty());
   }
 
   #[test]

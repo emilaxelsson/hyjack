@@ -117,6 +117,8 @@ errors. Neither the mappings nor their configuration are exposed in the TUI.
 - Step 1: Complete — JSON representation and resolution rules defined above.
 - Step 2: Complete — implemented validated custom instrument mappings and shared resolution,
   including metadata lookup and velocity handling. Build, formatting, Clippy, and tests passed.
-- Step 3: Remaining — apply mapping during playback and note preview.
+- Step 3: Complete — applied shared resolution to playback and note preview, including
+  note-off messages, resolved-program caching, and mapping errors. Build, formatting,
+  Clippy, and tests passed.
 - Step 4: Remaining — update Hydrogen export.
 - Step 5: Remaining — document and verify.
