@@ -95,14 +95,34 @@ impl PitchMapping {
       self.input_max.unwrap_or(Self::MAX_INPUT),
     )
   }
+
+  fn validate(&self, name: &str, index: usize) -> Result<()> {
+    let (min, max) = self.bounds();
+    ensure!(
+      min <= Self::MAX_INPUT && max <= Self::MAX_INPUT,
+      "custom instrument '{name}', mapping {index}: input bounds must be in 0..={}",
+      Self::MAX_INPUT
+    );
+    ensure!(
+      min <= max,
+      "custom instrument '{name}', mapping {index}: input_min exceeds input_max"
+    );
+    ensure!(
+      self.target_instrument <= Self::MAX_MIDI,
+      "custom instrument '{name}', mapping {index}: target_instrument must be in 0..=127"
+    );
+    ensure!(
+      u16::from(self.output_start) + u16::from(max - min) <= u16::from(Self::MAX_MIDI),
+      "custom instrument '{name}', mapping {index}: translated output pitch exceeds 127"
+    );
+    Ok(())
+  }
 }
 
-impl TryFrom<CustomInstrumentData> for CustomInstrument {
-  type Error = anyhow::Error;
-
-  fn try_from(data: CustomInstrumentData) -> Result<Self> {
-    let name = &data.metadata.name.0;
-    let boundaries = &data.metadata.velocity_boundaries;
+impl CustomInstrumentData {
+  fn validate(&self) -> Result<()> {
+    let name = &self.metadata.name.0;
+    let boundaries = &self.metadata.velocity_boundaries;
     ensure!(
       boundaries
         .iter()
@@ -111,32 +131,15 @@ impl TryFrom<CustomInstrumentData> for CustomInstrument {
       "custom instrument '{name}': velocity boundaries must be strictly increasing and between 0 and 1"
     );
     ensure!(
-      boundaries.is_empty() || data.mappings.len() == 1,
+      boundaries.is_empty() || self.mappings.len() == 1,
       "custom instrument '{name}': velocity layers require exactly one mapping interval"
     );
 
-    for (index, mapping) in data.mappings.iter().enumerate() {
-      let (min, max) = mapping.bounds();
-      ensure!(
-        min <= PitchMapping::MAX_INPUT && max <= PitchMapping::MAX_INPUT,
-        "custom instrument '{name}', mapping {index}: input bounds must be in 0..={}",
-        PitchMapping::MAX_INPUT
-      );
-      ensure!(
-        min <= max,
-        "custom instrument '{name}', mapping {index}: input_min exceeds input_max"
-      );
-      ensure!(
-        mapping.target_instrument <= PitchMapping::MAX_MIDI,
-        "custom instrument '{name}', mapping {index}: target_instrument must be in 0..=127"
-      );
-      ensure!(
-        u16::from(mapping.output_start) + u16::from(max - min) <= u16::from(PitchMapping::MAX_MIDI),
-        "custom instrument '{name}', mapping {index}: translated output pitch exceeds 127"
-      );
+    for (index, mapping) in self.mappings.iter().enumerate() {
+      mapping.validate(name, index)?;
     }
 
-    let mut ranges: Vec<_> = data.mappings.iter().map(PitchMapping::bounds).collect();
+    let mut ranges: Vec<_> = self.mappings.iter().map(PitchMapping::bounds).collect();
     ranges.sort_unstable();
     for pair in ranges.windows(2) {
       ensure!(
@@ -144,6 +147,15 @@ impl TryFrom<CustomInstrumentData> for CustomInstrument {
         "custom instrument '{name}': mapping intervals overlap or have a gap"
       );
     }
+    Ok(())
+  }
+}
+
+impl TryFrom<CustomInstrumentData> for CustomInstrument {
+  type Error = anyhow::Error;
+
+  fn try_from(data: CustomInstrumentData) -> Result<Self> {
+    data.validate()?;
     Ok(Self {
       metadata: data.metadata,
       mappings: data.mappings,
@@ -303,11 +315,6 @@ mod tests {
     let json = custom_instruments();
     let instruments: Instruments = serde_json::from_value(json.clone()).unwrap();
     assert_eq!(serde_json::to_value(&instruments).unwrap(), json);
-    assert_eq!(instruments.max_index(), Some(InstrumentIndex(2)));
-    assert_eq!(
-      instruments.get_name(InstrumentIndex(1)),
-      Some(InstrumentName("Layered".to_owned()))
-    );
     for (index, pitch, expected) in [
       (0, 12, (0, 104)),
       (0, 35, (0, 127)),
@@ -324,6 +331,16 @@ mod tests {
     for (index, pitch) in [(0, 11), (0, 72), (1, 108), (2, 0), (3, 0)] {
       assert!(instruments.resolve(InstrumentIndex(index), pitch).is_err());
     }
+  }
+
+  #[test]
+  fn custom_instruments_share_metadata_and_velocity_behavior() {
+    let instruments: Instruments = serde_json::from_value(custom_instruments()).unwrap();
+    assert_eq!(instruments.max_index(), Some(InstrumentIndex(2)));
+    assert_eq!(
+      instruments.get_name(InstrumentIndex(1)),
+      Some(InstrumentName("Layered".to_owned()))
+    );
     assert_eq!(
       instruments.snap_velocity(InstrumentIndex(0), Velocity(70)),
       Velocity(70)
@@ -337,14 +354,17 @@ mod tests {
     assert_eq!(velocity, Velocity(90));
     instruments.adjust_velocity(InstrumentIndex(0), &mut velocity, false, false);
     assert_eq!(velocity, Velocity(80));
+  }
 
+  #[test]
+  fn direct_resolution_preserves_unknown_indices() {
     let direct = Instruments::DirectMapped(vec![]);
     assert_eq!(direct.resolve(InstrumentIndex(99), 127).unwrap(), (99, 127));
     assert_eq!(direct.max_index(), None);
   }
 
   #[test]
-  fn custom_mappings_reject_invalid_configuration_on_every_loading_path() {
+  fn custom_mappings_reject_invalid_configuration() {
     let base = custom_instruments();
     let mut cases = Vec::new();
     for (field, value) in [
@@ -405,9 +425,12 @@ mod tests {
         "{invalid}"
       );
     }
+  }
 
+  #[test]
+  fn app_state_deserialization_and_file_loading_validate_custom_instruments() {
     let mut song: Value = serde_json::from_str(include_str!("../../tests/test.json")).unwrap();
-    let mut invalid = base;
+    let mut invalid = custom_instruments();
     invalid["CustomMapped"][1]["mappings"] = json!([]);
     song["instruments"] = invalid;
     let error = match serde_json::from_value::<crate::state::AppState>(song.clone()) {
