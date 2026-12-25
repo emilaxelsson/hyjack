@@ -123,4 +123,6 @@ errors. Neither the mappings nor their configuration are exposed in the TUI.
 - Step 4: Complete — Hydrogen export resolves mapped programs and pitches, reports
   missing mappings or template instruments with pattern and row context, and preserves
   output on failure. Build, formatting, Clippy, and tests passed.
-- Step 5: Remaining — document and verify.
+- Step 5: Complete — documented custom mappings and verified the existing coverage,
+  adding an editor-level test for mixed velocity behavior. Build, formatting, Clippy,
+  and tests passed.

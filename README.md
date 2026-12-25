@@ -325,6 +325,60 @@ When velocity boundaries are defined for an instrument, Hyjack tries to help you
 
 
 
+## Custom instrument mappings
+
+For pitch-dependent instrument selection, replace the song's `DirectMapped` instruments
+with `CustomMapped` in the JSON file. Configure this manually; the TUI does not expose
+the mappings. Array positions are Hyjack instrument indices, while `target_instrument`
+is a zero-based MIDI program number and the position in the Hydrogen template's
+instrument list.
+
+```json
+{
+  "instruments": {
+    "CustomMapped": [
+      {
+        "name": "Drum kit",
+        "velocity_boundaries": [],
+        "mappings": [
+          { "input_max": 35, "target_instrument": 0, "output_start": 36 },
+          { "input_min": 36, "input_max": 71, "target_instrument": 1, "output_start": 36 }
+        ]
+      },
+      {
+        "name": "Layered instrument",
+        "velocity_boundaries": [0.2, 0.4, 0.8],
+        "mappings": [
+          { "target_instrument": 2, "output_start": 0 }
+        ]
+      }
+    ]
+  }
+}
+```
+
+Each mapping covers an inclusive input pitch interval within 0–107. An omitted or
+`null` `input_min` defaults to 0; an omitted or `null` `input_max` defaults to 107.
+The output pitch is `output_start + input_pitch - input_min`, using the effective
+lower bound. Thus the second example instrument maps pitches unchanged. Target
+programs and output pitches must be in the MIDI range 0–127, including the translated
+upper endpoint.
+
+Intervals may appear in any order, but must not overlap or have gaps between them.
+Pitches outside the covered range may be left unmapped; an unlayered instrument may
+have no intervals. `velocity_boundaries` must be strictly increasing and between
+0.0 and 1.0. Empty boundaries give full velocity resolution; nonempty boundaries
+enable layered editing and require exactly one interval. Layered and unlayered
+instruments can coexist.
+
+Invalid mappings are rejected when loading the song. Playback, note preview, and
+Hydrogen export report an error for an unmapped pitch or missing custom instrument;
+export also reports a missing template instrument without replacing the output.
+Existing `DirectMapped` songs retain their original behavior. Hydrogen import creates
+direct mappings.
+
+
+
 ## MIDI details
 
 ### Note-off

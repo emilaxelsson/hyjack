@@ -2739,6 +2739,38 @@ mod tests {
   }
 
   #[test]
+  fn custom_instrument_velocity_editing_uses_each_notes_boundaries() {
+    let mut state = test_state();
+    state.instruments = serde_json::from_value(serde_json::json!({
+      "CustomMapped": [
+        {
+          "name": "Continuous",
+          "velocity_boundaries": [],
+          "mappings": [{ "target_instrument": 0, "output_start": 0 }]
+        },
+        {
+          "name": "Layered",
+          "velocity_boundaries": [0.2, 0.4, 0.8],
+          "mappings": [{ "target_instrument": 1, "output_start": 0 }]
+        }
+      ]
+    }))
+    .unwrap();
+    state.focus.track_column = TrackColumn::Velocity;
+    for (instrument, expected) in [(0, 71), (1, 90)] {
+      state.set_focused_note(Note {
+        octave: Octave(3),
+        semitone: Semitone(0),
+        instrument: InstrumentIndex(instrument),
+        velocity: Velocity(70),
+        effect: None,
+      });
+      state.adjust_focused_note(true, true);
+      assert_eq!(focused_velocity(&state), Velocity(expected));
+    }
+  }
+
+  #[test]
   fn focused_note_bounds_match_the_focused_column() {
     let mut state = test_state();
     state.instruments = Instruments::DirectMapped(
