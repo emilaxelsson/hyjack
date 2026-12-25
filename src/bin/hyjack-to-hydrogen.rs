@@ -795,9 +795,10 @@ mod tests {
       .unwrap(),
     );
     let mut second = note(0, 50, None).unwrap();
-    if let Slot::Note(note) = &mut second {
-      note.semitone = Semitone(2);
-    }
+    let Slot::Note(second_note) = &mut second else {
+      panic!("expected a note");
+    };
+    second_note.semitone = Semitone(2);
     song.patterns.head.tracks = vec![Track {
       notes: vec![note(0, 99, None), Some(second), note(1, 0, None)],
     }];
@@ -809,6 +810,8 @@ mod tests {
       .filter(|node| node.has_tag_name("note"))
       .collect();
     assert_eq!(notes.len(), 3);
+    // Template positions 0 and 1 have IDs 42 and 7, not matching their positions.
+    // Pitches 37 and 38 straddle the mapping boundary and translate to 127 and 20.
     assert_eq!(
       (text(notes[0], "instrument"), text(notes[0], "key")),
       ("7", "G7")
