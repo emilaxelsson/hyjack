@@ -125,6 +125,28 @@ fn draw_track_background(
   );
 }
 
+fn draw_editing_target(
+  scroll_view: &mut ScrollView,
+  track_index: usize,
+  target: PatternElementTarget,
+) {
+  if !target.slots.tracks().contains(&track_index) {
+    return;
+  }
+  let rows = target.slots.rows();
+  let area = Rect {
+    x: (track_start_offset(track_index) + track_column_offset(&target.column)) as u16,
+    y: *rows.start() as u16,
+    width: track_column_width(&target.column),
+    height: (rows.end() - rows.start() + 1) as u16,
+  };
+  // Overlay only the modifier so that text and selection backgrounds remain visible.
+  scroll_view.render_widget(
+    Block::default().style(Style::new().add_modifier(Modifier::UNDERLINED)),
+    area,
+  );
+}
+
 fn draw_track(
   scroll_view: &mut ScrollView,
   focused_row_area: Rect,
@@ -164,19 +186,8 @@ fn draw_track(
     scroll_view.render_widget(Paragraph::new(cell_text), cell_area);
   }
 
-  if let Some(target) = editing_target.filter(|target| target.slots.tracks().contains(&track_index))
-  {
-    let rows = target.slots.rows();
-    let area = Rect {
-      x: current_track_area.x + track_column_offset(&target.column) as u16,
-      y: *rows.start() as u16,
-      width: track_column_width(&target.column),
-      height: (rows.end() - rows.start() + 1) as u16,
-    };
-    scroll_view.render_widget(
-      Block::default().style(Style::new().add_modifier(Modifier::UNDERLINED)),
-      area,
-    );
+  if let Some(target) = editing_target {
+    draw_editing_target(scroll_view, track_index, target);
   }
 }
 
