@@ -3451,6 +3451,63 @@ mod tests {
     HistoryHarness::new(state, Player::default())
   }
 
+  fn selected_test_slots(state: &AppState) -> [Option<Slot>; 2] {
+    std::array::from_fn(|row| state.get_current_pattern().get_slot(row, 0))
+  }
+
+  fn assert_selected_element_key(reverse: bool, column: TrackColumn, key: KeyCode) {
+    let mut state = navigation_song();
+    state.focus.track_column = column;
+    state.set_focused_note_effect(Some(tempo(20)));
+    let mut expected = state.clone();
+    // The existing single-slot operations are the oracle for each selected slot.
+    for row in 0..2 {
+      expected.focus.row_index = row;
+      match key {
+        KeyCode::Up => expected.adjust_focused_note(true, true),
+        KeyCode::Down => expected.adjust_focused_note(false, true),
+        KeyCode::PageUp => expected.adjust_focused_note(true, false),
+        KeyCode::PageDown => expected.adjust_focused_note(false, false),
+        KeyCode::Home => expected.set_focused_note_to_bound(false),
+        KeyCode::End => expected.set_focused_note_to_bound(true),
+        _ => unreachable!(),
+      }
+    }
+    state.focus.row_index = usize::from(!reverse);
+    state.set_pattern_selection(PatternPosition {
+      row_index: usize::from(reverse),
+      track_index: 0,
+    });
+    let selection = state.pattern_selection();
+    let before = selected_test_slots(&state);
+    let history_len = state.undo_history().len();
+    let mut harness = HistoryHarness::new(state, Player::default());
+    let enter = harness.dispatch_pattern(KeyEvent::from(KeyCode::Enter));
+    assert_eq!(enter.new_mode, Some(UIMode::EditPatternElement));
+    assert!(harness.dispatch_element(key).handled);
+    assert_eq!(
+      selected_test_slots(&harness.state),
+      selected_test_slots(&expected),
+      "{reverse:?} {column:?} {key:?}"
+    );
+    assert_eq!(harness.state.pattern_selection(), selection);
+    assert_eq!(harness.state.focus.row_index, usize::from(!reverse));
+    assert_eq!(
+      harness.dispatch_element(KeyCode::Esc).new_mode,
+      Some(UIMode::EditPattern)
+    );
+    assert_eq!(harness.state.pattern_selection(), selection);
+    let changed = selected_test_slots(&harness.state) != before;
+    assert_eq!(
+      harness.state.undo_history().len(),
+      history_len + usize::from(changed)
+    );
+    if changed {
+      harness.dispatch_pattern(undo_shortcut());
+      assert_eq!(selected_test_slots(&harness.state), before);
+    }
+  }
+
   #[test]
   fn selected_element_keys_apply_single_slot_rules_and_undo_atomically() {
     for reverse in [false, true] {
@@ -3468,65 +3525,7 @@ mod tests {
           KeyCode::Home,
           KeyCode::End,
         ] {
-          let mut state = navigation_song();
-          state.focus.track_column = column;
-          state.set_focused_note_effect(Some(tempo(20)));
-          let mut expected = state.clone();
-          for row in 0..2 {
-            expected.focus.row_index = row;
-            match key {
-              KeyCode::Up => expected.adjust_focused_note(true, true),
-              KeyCode::Down => expected.adjust_focused_note(false, true),
-              KeyCode::PageUp => expected.adjust_focused_note(true, false),
-              KeyCode::PageDown => expected.adjust_focused_note(false, false),
-              KeyCode::Home => expected.set_focused_note_to_bound(false),
-              KeyCode::End => expected.set_focused_note_to_bound(true),
-              _ => unreachable!(),
-            }
-          }
-          state.focus.row_index = usize::from(!reverse);
-          state.set_pattern_selection(PatternPosition {
-            row_index: usize::from(reverse),
-            track_index: 0,
-          });
-          let selection = state.pattern_selection();
-          let before: Vec<_> = (0..2)
-            .map(|row| state.get_current_pattern().get_slot(row, 0))
-            .collect();
-          let history_len = state.undo_history().len();
-          let mut harness = HistoryHarness::new(state, Player::default());
-          let enter = harness.dispatch_pattern(KeyEvent::from(KeyCode::Enter));
-          assert_eq!(enter.new_mode, Some(UIMode::EditPatternElement));
-          assert!(harness.dispatch_element(key).handled);
-          for row in 0..2 {
-            assert_eq!(
-              harness.state.get_current_pattern().get_slot(row, 0),
-              expected.get_current_pattern().get_slot(row, 0),
-              "{reverse:?} {column:?} {key:?} row {row}"
-            );
-          }
-          assert_eq!(harness.state.pattern_selection(), selection);
-          assert_eq!(harness.state.focus.row_index, usize::from(!reverse));
-          assert_eq!(
-            harness.dispatch_element(KeyCode::Esc).new_mode,
-            Some(UIMode::EditPattern)
-          );
-          assert_eq!(harness.state.pattern_selection(), selection);
-          let changed =
-            (0..2).any(|row| harness.state.get_current_pattern().get_slot(row, 0) != before[row]);
-          assert_eq!(
-            harness.state.undo_history().len(),
-            history_len + usize::from(changed)
-          );
-          if changed {
-            harness.dispatch_pattern(undo_shortcut());
-            for row in 0..2 {
-              assert_eq!(
-                harness.state.get_current_pattern().get_slot(row, 0),
-                before[row]
-              );
-            }
-          }
+          assert_selected_element_key(reverse, column, key);
         }
       }
     }
@@ -3628,9 +3627,7 @@ mod tests {
       row_index: 0,
       track_index: 0,
     });
-    let before: Vec<_> = (0..2)
-      .map(|row| state.get_current_pattern().get_slot(row, 0))
-      .collect();
+    let before = selected_test_slots(&state);
     let mut harness = HistoryHarness::new(state, Player::default());
     harness.dialog = Some(pattern_title_dialog(&harness.state));
     harness.dispatch_element(KeyCode::Up);
@@ -3645,22 +3642,12 @@ mod tests {
     harness
       .dispatch(&player_mode, KeyEvent::from(KeyCode::Char(' ')))
       .unwrap();
-    for row in 0..2 {
-      assert_eq!(
-        harness.state.get_current_pattern().get_slot(row, 0),
-        before[row]
-      );
-    }
+    assert_eq!(selected_test_slots(&harness.state), before);
     harness.dispatch_element(KeyCode::Up);
     harness
       .dispatch(&UIMode::EditPatternElement, undo_shortcut())
       .unwrap();
-    for row in 0..2 {
-      assert_eq!(
-        harness.state.get_current_pattern().get_slot(row, 0),
-        before[row]
-      );
-    }
+    assert_eq!(selected_test_slots(&harness.state), before);
   }
 
   #[test]
