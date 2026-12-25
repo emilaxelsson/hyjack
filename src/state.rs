@@ -15,8 +15,8 @@ use nonempty::NonEmpty;
 use serde::{Deserialize, Serialize};
 
 use crate::state::edit::{
-  Command, ElementEdit, HistoryPosition, RectangleEdit, SequenceEdit, SlotEdit, SlotTarget,
-  Transaction, prepare_rectangle_transaction,
+  Command, ElementEdit, Event, HistoryPosition, RectangleEdit, SelectionSnapshot, SequenceEdit,
+  SlotEdit, SlotTarget, Transaction, prepare_rectangle_transaction,
 };
 use crate::state::editor_settings::EditorSettings;
 use crate::state::instruments::{InstrumentIndex, Instruments};
@@ -393,8 +393,8 @@ impl AppState {
 
   /// Prepare and apply an edit, returning its transaction when it changed the document.
   pub fn execute(&mut self, command: Command) -> Result<Option<Transaction>> {
-    let transaction = command.prepare(self)?;
-    if let Some(transaction) = &transaction {
+    let mut transaction = command.prepare(self)?;
+    if let Some(transaction) = &mut transaction {
       self.apply_prepared_transaction(transaction)?;
     }
     Ok(transaction)
@@ -403,12 +403,43 @@ impl AppState {
   /// Apply a prepared transaction atomically, rejecting changes based on stale state.
   pub fn apply_transaction(&mut self, transaction: &Transaction) -> Result<()> {
     let mut history_transaction = transaction.clone();
+    let had_focus = history_transaction.history_position(true).is_some();
     history_transaction.reconcile_external_slot_focus(self);
-    self.apply_prepared_transaction(&history_transaction)
+    let ambiguous_focus = had_focus && history_transaction.history_position(true).is_none();
+    self.apply_prepared_transaction(&mut history_transaction)?;
+    if ambiguous_focus {
+      self
+        .history
+        .undo
+        .last_mut()
+        .unwrap()
+        .set_history_selection(None, None);
+    }
+    Ok(())
   }
 
-  fn apply_prepared_transaction(&mut self, transaction: &Transaction) -> Result<()> {
+  fn apply_prepared_transaction(&mut self, transaction: &mut Transaction) -> Result<()> {
+    let before = self.selection_snapshot();
     self.apply_transaction_without_history(transaction)?;
+    let mut after = self.selection_snapshot();
+    if let (Some(before), Some(current)) = (&before, &after) {
+      let renamed = transaction.events().any(|event| {
+        matches!(
+          event,
+          Event::PatternChanged { before: Some(old), after: Some(new), .. }
+            if old.title == before.pattern_title && new.title == current.pattern_title
+        )
+      });
+      if before.pattern_title != current.pattern_title && !renamed {
+        after = None;
+      }
+    }
+    if after.as_ref().is_some_and(|snapshot| {
+      !Self::selection_matches_position(snapshot, transaction.history_position(false))
+    }) {
+      after = None;
+    }
+    transaction.set_history_selection(before, after);
     self.end_slot_edit_group();
     self.history.undo.push(transaction.clone());
     self.history.redo.clear();
@@ -435,9 +466,9 @@ impl AppState {
     self.apply_transaction_without_history(&inverse)?;
     let transaction = self.history.undo.pop().unwrap();
     self.focus_history_position(transaction.history_position(true));
-    self.history.redo.push(transaction);
     self.clamp_history_focus();
-    self.clear_pattern_selection();
+    self.restore_history_selection(&transaction, true);
+    self.history.redo.push(transaction);
     self.reset_digit_entries();
     Ok(true)
   }
@@ -450,9 +481,9 @@ impl AppState {
     };
     self.apply_transaction_without_history(&transaction)?;
     self.focus_history_position(transaction.history_position(false));
-    self.history.undo.push(self.history.redo.pop().unwrap());
     self.clamp_history_focus();
-    self.clear_pattern_selection();
+    self.restore_history_selection(&transaction, false);
+    self.history.undo.push(self.history.redo.pop().unwrap());
     self.reset_digit_entries();
     Ok(true)
   }
@@ -463,6 +494,83 @@ impl AppState {
       .focus_index
       .min(self.sequence.titles.len() - 1);
     self.refocus_pattern();
+  }
+
+  fn selection_snapshot(&self) -> Option<SelectionSnapshot> {
+    let selection = self.pattern_selection?;
+    let title = self.sequence.titles.get(selection.sequence_index)?;
+    let pattern = self
+      .patterns
+      .iter()
+      .find(|pattern| &pattern.title == title)?;
+    (selection.sequence_index == self.sequence.focus_index
+      && selection.cursor == PatternPosition::from(&self.focus)
+      && *selection.rows().end() < pattern.num_rows.get()
+      && *selection.tracks().end() < self.track_titles.len())
+    .then(|| SelectionSnapshot {
+      selection,
+      pattern_title: title.clone(),
+    })
+  }
+
+  pub(crate) fn update_latest_history_selection(&mut self) {
+    let after = self.selection_snapshot();
+    if let Some(transaction) = self.history.undo.last_mut() {
+      let after = after.filter(|snapshot| {
+        Self::selection_matches_position(snapshot, transaction.history_position(false))
+      });
+      transaction.set_history_selection_after(after);
+    }
+  }
+
+  fn selection_matches_position(
+    snapshot: &SelectionSnapshot,
+    position: Option<&HistoryPosition>,
+  ) -> bool {
+    let selection = snapshot.selection;
+    match position {
+      Some(HistoryPosition::Sequence(index)) => selection.sequence_index == *index,
+      Some(HistoryPosition::Slot {
+        sequence_index,
+        pattern_title,
+        target,
+      }) => {
+        selection.sequence_index == *sequence_index
+          && snapshot.pattern_title == *pattern_title
+          && selection.cursor.row_index == target.row_index
+          && selection.cursor.track_index == target.track_index
+      }
+      None => true,
+    }
+  }
+
+  fn restore_history_selection(&mut self, transaction: &Transaction, undo: bool) {
+    self.clear_pattern_selection();
+    let Some(snapshot) = transaction.history_selection(undo) else {
+      return;
+    };
+    let selection = snapshot.selection;
+    if !Self::selection_matches_position(snapshot, transaction.history_position(undo))
+      || self.sequence.titles.get(selection.sequence_index) != Some(&snapshot.pattern_title)
+    {
+      return;
+    }
+    let Some(pattern) = self
+      .patterns
+      .iter()
+      .find(|pattern| pattern.title == snapshot.pattern_title)
+    else {
+      return;
+    };
+    if *selection.rows().end() >= pattern.num_rows.get()
+      || *selection.tracks().end() >= self.track_titles.len()
+    {
+      return;
+    }
+    self.sequence.focus_index = selection.sequence_index;
+    self.focus.row_index = selection.cursor.row_index;
+    self.focus.track_index = selection.cursor.track_index;
+    self.pattern_selection = Some(selection);
   }
 
   fn focus_history_position(&mut self, position: Option<&HistoryPosition>) {
@@ -685,7 +793,7 @@ impl AppState {
     };
     if let Some(mut transaction) = command.prepare(self)? {
       transaction.set_sequence_history_focus(self.sequence.focus_index);
-      self.apply_prepared_transaction(&transaction)?;
+      self.apply_prepared_transaction(&mut transaction)?;
     }
     Ok(())
   }
@@ -793,8 +901,8 @@ impl AppState {
       row_index: *selection.rows().start(),
       track_index: *selection.tracks().start(),
     };
-    let transaction = prepare_rectangle_transaction(self, target, slots, edit)?;
-    if let Some(transaction) = &transaction {
+    let mut transaction = prepare_rectangle_transaction(self, target, slots, edit)?;
+    if let Some(transaction) = &mut transaction {
       self.apply_prepared_transaction(transaction)?;
     }
     Ok(transaction)
@@ -832,8 +940,8 @@ impl AppState {
 
   pub(crate) fn edit_pattern_elements(&mut self, edit: ElementEdit) -> Result<()> {
     let target = self.pattern_element_target();
-    if let Some(transaction) = (Command::EditElements { target, edit }).prepare(self)? {
-      self.apply_grouped_slot_edit(&transaction, target)?;
+    if let Some(mut transaction) = (Command::EditElements { target, edit }).prepare(self)? {
+      self.apply_grouped_slot_edit(&mut transaction, target)?;
     }
     Ok(())
   }
@@ -916,14 +1024,14 @@ impl AppState {
         },
       };
       self
-        .apply_grouped_slot_edit(&transaction, target)
+        .apply_grouped_slot_edit(&mut transaction, target)
         .expect("a focused slot edit must apply to the state it was prepared from");
     }
   }
 
   fn apply_grouped_slot_edit(
     &mut self,
-    transaction: &Transaction,
+    transaction: &mut Transaction,
     target: PatternElementTarget,
   ) -> Result<()> {
     let group = self.history.slot_edit_group.take();
@@ -1076,6 +1184,105 @@ mod tests {
     let stale = state.pattern_element_target();
     assert_eq!(stale.slots.anchor, PatternPosition::from(&state.focus));
     assert_eq!(stale.slots.anchor, stale.slots.cursor);
+  }
+
+  #[test]
+  fn history_restores_selection_for_edits_without_a_focus_target() {
+    let mut state = test_state();
+    state.patterns[0].num_rows = NonZero::new(4).unwrap();
+    state.focus.row_index = 2;
+    state.set_pattern_selection(PatternPosition {
+      row_index: 0,
+      track_index: 0,
+    });
+    let selection = state.pattern_selection();
+    let transaction = state
+      .execute(Command::RenameSong {
+        title: "Edited".to_owned(),
+      })
+      .unwrap()
+      .unwrap();
+    assert_eq!(transaction.inverted().inverted(), transaction);
+
+    state.focus.row_index = 3;
+    assert!(state.undo().unwrap());
+    assert_eq!(state.pattern_selection(), selection);
+    assert!(!transaction.history_focus_unavailable(&state, true));
+    state.clear_pattern_selection();
+    state.focus.row_index = 1;
+    assert!(state.redo().unwrap());
+    assert_eq!(state.pattern_selection(), selection);
+  }
+
+  #[test]
+  fn structural_history_restores_only_the_selection_matching_each_side() {
+    let mut state = test_state();
+    state.patterns[0].num_rows = NonZero::new(4).unwrap();
+    state.focus.row_index = 2;
+    state.set_pattern_selection(PatternPosition {
+      row_index: 0,
+      track_index: 0,
+    });
+    let selection = state.pattern_selection();
+    state.insert_new_pattern();
+    assert!(state.pattern_selection().is_none());
+    assert!(state.undo().unwrap());
+    assert_eq!(state.pattern_selection(), selection);
+    assert!(state.redo().unwrap());
+    assert!(state.pattern_selection().is_none());
+  }
+
+  #[test]
+  fn history_does_not_restore_out_of_bounds_or_wrong_pattern_selection() {
+    let mut state = test_state();
+    state.patterns[0].num_rows = NonZero::new(4).unwrap();
+    state.focus.row_index = 1;
+    state.set_pattern_selection(PatternPosition {
+      row_index: 3,
+      track_index: 0,
+    });
+    state.rename_song("Edited".to_owned()).unwrap();
+
+    state.patterns[0].num_rows = NonZero::new(2).unwrap();
+    assert!(state.undo().unwrap());
+    assert!(state.pattern_selection().is_none());
+    state.patterns[0].num_rows = NonZero::new(4).unwrap();
+    state.patterns[0].title = "Other".to_owned();
+    state.sequence.titles[0] = "Other".to_owned();
+    assert!(state.redo().unwrap());
+    assert!(state.pattern_selection().is_none());
+  }
+
+  #[test]
+  fn external_transaction_records_destination_selection() {
+    let mut source = test_state();
+    source.patterns[0].num_rows = NonZero::new(4).unwrap();
+    source.set_pattern_selection(PatternPosition {
+      row_index: 3,
+      track_index: 0,
+    });
+    let transaction = source
+      .execute(Command::RenameSong {
+        title: "Edited".to_owned(),
+      })
+      .unwrap()
+      .unwrap();
+
+    let mut destination = test_state();
+    destination.patterns[0].num_rows = NonZero::new(4).unwrap();
+    destination.focus.row_index = 2;
+    destination.set_pattern_selection(PatternPosition {
+      row_index: 1,
+      track_index: 0,
+    });
+    let selection = destination.pattern_selection();
+    destination.apply_transaction(&transaction).unwrap();
+    destination.focus.row_index = 3;
+    assert!(destination.undo().unwrap());
+    assert_eq!(destination.pattern_selection(), selection);
+    destination.clear_pattern_selection();
+    assert!(destination.redo().unwrap());
+    assert_eq!(destination.pattern_selection(), selection);
   }
 
   #[test]

@@ -168,9 +168,9 @@ pub fn cut(
   };
   let text = slots.encode()?;
   // Prepare before writing, but only apply after clipboard ownership succeeds.
-  let transaction = prepare_rectangle_transaction(state, target, slots, RectangleEdit::Cut)?;
+  let mut transaction = prepare_rectangle_transaction(state, target, slots, RectangleEdit::Cut)?;
   write_text(clipboard, text)?;
-  if let Some(transaction) = &transaction {
+  if let Some(transaction) = &mut transaction {
     state.apply_prepared_transaction(transaction)?;
   }
   Ok(transaction)
@@ -188,7 +188,7 @@ pub fn paste(
     row_index: state.focus.row_index,
     track_index: state.focus.track_index,
   };
-  let transaction = prepare_rectangle_transaction(
+  let mut transaction = prepare_rectangle_transaction(
     state,
     target,
     slots,
@@ -198,7 +198,7 @@ pub fn paste(
       RectangleEdit::Replace
     },
   )?;
-  if let Some(transaction) = &transaction {
+  if let Some(transaction) = &mut transaction {
     state.apply_prepared_transaction(transaction)?;
   }
   Ok(transaction)
@@ -470,10 +470,12 @@ mod tests {
       row_index: 0,
       track_index: 0,
     });
+    let selection = state.pattern_selection();
     let transaction = cut(&mut state, &mut TestClipboard::default())
       .unwrap()
       .unwrap();
     assert_history_returns_to_cursor(&mut state, &transaction);
+    assert_eq!(state.pattern_selection(), selection);
   }
 
   #[test]

@@ -10,8 +10,8 @@
 //! [`AppState::apply_transaction`] applies an already prepared transaction.
 //! Application is atomic and rejects stale before values. Successful edits enter
 //! session-only undo history; [`Transaction::inverted`] reverses event order and
-//! values for undo. Transactions also retain optional display and focus context,
-//! which does not change the document events.
+//! values for undo. Transactions also retain optional display, focus, and selection
+//! context, which does not change the document events.
 //! Consecutive adjustments in pattern-element edit mode are coalesced into a
 //! single transaction, unless an intervening operation ends the group.
 //!
@@ -29,6 +29,8 @@
 //! position. Clipboard edits record the cursor position from which they were
 //! issued, even when that slot is unchanged. A unique sequence title moved to
 //! the pool remains focusable there.
+//! Selection is captured when the transaction is applied and restored only when
+//! its pattern, cursor, and bounds are compatible with the restored location.
 //!
 //! A programmatic slot edit may not identify an occurrence of a repeated pattern.
 //! Likewise, a transaction applied to another state cannot assume its saved
@@ -47,7 +49,8 @@ use super::clipboard::ClipboardSlots;
 use super::instruments::InstrumentIndex;
 use super::name::normalize_and_validate_name;
 use super::pattern::{
-  Effect, Note, Octave, Pattern, PatternElementTarget, Semitone, Slot, Track, TrackColumn, Velocity,
+  Effect, Note, Octave, Pattern, PatternElementTarget, PatternSelection, Semitone, Slot, Track,
+  TrackColumn, Velocity,
 };
 use super::sequence::Sequence;
 use crate::utils::{Adjustable, NonEmptyExt, TwoDigits, fresh_name};
@@ -196,7 +199,20 @@ pub struct Transaction {
   description: &'static str,
   history_context: Option<String>,
   history_focus: Option<HistoryFocus>,
+  history_selection: HistorySelection,
   events: NonEmpty<Event>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct HistorySelection {
+  before: Option<SelectionSnapshot>,
+  after: Option<SelectionSnapshot>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct SelectionSnapshot {
+  pub selection: PatternSelection,
+  pub pattern_title: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -257,6 +273,7 @@ impl Command {
           description,
           history_context: None,
           history_focus: None,
+          history_selection: HistorySelection::default(),
           events: NonEmpty::new(Event::SongTitleChanged {
             before: state.song_title.clone(),
             after,
@@ -622,6 +639,7 @@ fn prepare_velocity_normalization(
         if count == 1 { "slot" } else { "slots" }
       )),
       history_focus: None,
+      history_selection: HistorySelection::default(),
       events,
     }
   })
@@ -822,6 +840,7 @@ fn single_event(description: &'static str, event: Event) -> Transaction {
     description,
     history_context: None,
     history_focus: None,
+    history_selection: HistorySelection::default(),
     events: NonEmpty::new(event),
   }
 }
@@ -831,6 +850,7 @@ fn transaction(description: &'static str, events: Vec<Event>) -> Transaction {
     description,
     history_context: None,
     history_focus: None,
+    history_selection: HistorySelection::default(),
     events: NonEmpty::from_vec(events).expect("transaction must not be empty"),
   }
 }
@@ -1036,7 +1056,9 @@ impl Transaction {
   /// Returns `None` if the edits cannot be merged, or whether the merged edit
   /// restores the original value.
   pub(super) fn merge_slot_edit(&mut self, next: &Self) -> Option<bool> {
-    if self.history_focus != next.history_focus {
+    if self.history_focus != next.history_focus
+      || self.history_selection.after != next.history_selection.before
+    {
       return None;
     }
 
@@ -1079,6 +1101,7 @@ impl Transaction {
       .retain(|event| matches!(event, Event::SlotChanged { before, after, .. } if before != after));
     if let Some(events) = NonEmpty::from_vec(events) {
       self.events = events;
+      self.history_selection.after = next.history_selection.after.clone();
       Some(false)
     } else {
       Some(true)
@@ -1169,12 +1192,38 @@ impl Transaction {
       .map(|focus| if undo { &focus.before } else { &focus.after })
   }
 
+  pub(super) fn set_history_selection(
+    &mut self,
+    before: Option<SelectionSnapshot>,
+    after: Option<SelectionSnapshot>,
+  ) {
+    self.history_selection = HistorySelection { before, after };
+  }
+
+  pub(super) fn set_history_selection_after(&mut self, after: Option<SelectionSnapshot>) {
+    self.history_selection.after = after;
+  }
+
+  pub(super) fn history_selection(&self, undo: bool) -> Option<&SelectionSnapshot> {
+    if undo {
+      self.history_selection.before.as_ref()
+    } else {
+      self.history_selection.after.as_ref()
+    }
+  }
+
   pub(crate) fn has_history_focus(&self) -> bool {
     self.history_focus.is_some()
+      || self.history_selection.before.is_some()
+      || self.history_selection.after.is_some()
   }
 
   pub(crate) fn history_focus_unavailable(&self, state: &AppState, undo: bool) -> bool {
-    self.history_focus.is_none()
+    (self.history_focus.is_none()
+      && self.history_selection(undo).is_none_or(|snapshot| {
+        state.pattern_selection() != Some(snapshot.selection)
+          || state.get_current_pattern().title != snapshot.pattern_title
+      }))
       || matches!(
         self.history_position(undo),
         Some(HistoryPosition::Slot { sequence_index, pattern_title, .. })
@@ -1219,6 +1268,10 @@ impl Transaction {
         before: focus.after.clone(),
         after: focus.before.clone(),
       }),
+      history_selection: HistorySelection {
+        before: self.history_selection.after.clone(),
+        after: self.history_selection.before.clone(),
+      },
       ..transaction(self.description, events)
     }
   }
@@ -1511,11 +1564,13 @@ mod tests {
 
   fn grouped_element_edit(state: &mut AppState, target: PatternElementTarget, edit: ElementEdit) {
     state.begin_slot_edit_group();
-    if let Some(transaction) = (Command::EditElements { target, edit })
+    if let Some(mut transaction) = (Command::EditElements { target, edit })
       .prepare(state)
       .unwrap()
     {
-      state.apply_grouped_slot_edit(&transaction, target).unwrap();
+      state
+        .apply_grouped_slot_edit(&mut transaction, target)
+        .unwrap();
     }
   }
 
@@ -1940,6 +1995,7 @@ mod tests {
       description: "Test stale transaction",
       history_context: None,
       history_focus: None,
+      history_selection: HistorySelection::default(),
       events: NonEmpty::from_vec(vec![
         Event::SongTitleChanged {
           before: "Test song".to_owned(),
@@ -2066,6 +2122,7 @@ mod tests {
       description: "Test stale transaction",
       history_context: None,
       history_focus: None,
+      history_selection: HistorySelection::default(),
       events: NonEmpty::from_vec(vec![
         Event::SongTitleChanged {
           before: "Test song".to_owned(),

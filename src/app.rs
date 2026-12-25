@@ -426,8 +426,11 @@ fn handle_edit_pattern_event(
       handled = true;
     }
     KeyCode::F(3) => {
-      state.edit_focused_sequence(SequenceEdit::ClearLoop)?;
+      let transaction = state.edit_focused_sequence(SequenceEdit::ClearLoop)?;
       state.clear_pattern_selection();
+      if transaction.is_some() {
+        state.update_latest_history_selection();
+      }
       new_mode = Some(UIMode::EditSequence);
       handled = true;
     }
@@ -542,8 +545,12 @@ fn handle_edit_pattern_event(
           .instruments()
           .snap_velocity(note.instrument, note.velocity);
         player.emit_note_on(&note, midi)?;
+        let history_len = state.undo_history().len();
         state.set_focused_note(note);
         state.step_rows();
+        if state.undo_history().len() > history_len {
+          state.update_latest_history_selection();
+        }
         handled = true;
       }
     }
@@ -2560,6 +2567,7 @@ mod tests {
   #[test]
   fn undo_and_redo_restore_selection_deletion_and_cursor() {
     let mut state = selected_notes_fixture();
+    let selection = state.pattern_selection();
     let original = state.get_current_pattern().clone();
     edit_pattern_key(&mut state, KeyEvent::from(KeyCode::Delete));
     let deleted = state.get_current_pattern().clone();
@@ -2570,8 +2578,49 @@ mod tests {
     assert!(state.undo().unwrap());
     assert_eq!(state.get_current_pattern(), &original);
     assert_eq!((state.focus.row_index, state.focus.track_index), (0, 0));
+    assert_eq!(state.pattern_selection(), selection);
+    state.clear_pattern_selection();
     assert!(state.redo().unwrap());
     assert_eq!(state.get_current_pattern(), &deleted);
+    assert_eq!(state.pattern_selection(), selection);
+  }
+
+  #[test]
+  fn history_restores_selection_before_note_entry_but_not_after_stepping() {
+    let mut state = navigation_song();
+    state.editor_settings.step = 1;
+    state.set_pattern_selection(PatternPosition {
+      row_index: 1,
+      track_index: 0,
+    });
+    let selection = state.pattern_selection();
+    let mut harness = HistoryHarness::new(state, Player::default());
+    harness.dispatch_pattern(KeyEvent::from(KeyCode::Char('j')));
+    assert!(harness.state.pattern_selection().is_none());
+    harness.dispatch_pattern(undo_shortcut());
+    assert_eq!(harness.state.pattern_selection(), selection);
+    harness.dispatch_pattern(redo_shortcut());
+    assert!(harness.state.pattern_selection().is_none());
+  }
+
+  #[test]
+  fn history_restores_selection_before_f3_clears_it() {
+    let mut state = navigation_song();
+    state
+      .edit_focused_sequence(SequenceEdit::ExtendLoop)
+      .unwrap();
+    state.set_pattern_selection(PatternPosition {
+      row_index: 1,
+      track_index: 0,
+    });
+    let selection = state.pattern_selection();
+    let mut harness = HistoryHarness::new(state, Player::default());
+    harness.dispatch_pattern(KeyEvent::from(KeyCode::F(3)));
+    assert!(harness.state.pattern_selection().is_none());
+    harness.dispatch_pattern(undo_shortcut());
+    assert_eq!(harness.state.pattern_selection(), selection);
+    harness.dispatch_pattern(redo_shortcut());
+    assert!(harness.state.pattern_selection().is_none());
   }
 
   #[test]
@@ -3640,8 +3689,10 @@ mod tests {
     );
     assert_eq!(harness.state.pattern_selection(), selection);
     harness.dispatch_pattern(undo_shortcut());
+    assert_eq!(harness.state.pattern_selection(), selection);
     assert_eq!(harness.state.get_current_pattern().get_slot(0, 0), before);
     harness.dispatch_pattern(redo_shortcut());
+    assert_eq!(harness.state.pattern_selection(), selection);
     assert_eq!(harness.state.get_current_pattern().get_slot(0, 0), after);
     assert_eq!(harness.state.focus.row_index, 1);
   }
