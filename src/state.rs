@@ -85,32 +85,42 @@ pub struct AppState {
 struct History {
   undo: Vec<Transaction>,
   redo: Vec<Transaction>,
-  // Index of the group's entry, or the next insertion point if it has no net change.
-  slot_edit_group: Option<usize>,
+  slot_edit_group: Option<SlotEditGroup>,
+}
+
+#[derive(Clone)]
+struct SlotEditGroup {
+  // The entry's index, or the next insertion point if there is no net change.
+  index: usize,
+  target: Option<PatternElementTarget>,
 }
 
 impl History {
-  fn finish_grouped_slot_edit(&mut self, group: Option<usize>) {
-    let Some(mut index) = group else {
+  fn finish_grouped_slot_edit(
+    &mut self,
+    group: Option<SlotEditGroup>,
+    target: PatternElementTarget,
+  ) {
+    let Some(mut group) = group else {
       return;
     };
 
-    // The new entry follows the group's entry unless this is its first change
-    // or earlier adjustments returned the slot to its original value.
-    if self.undo.len() == index + 2 {
-      let (previous, next) = self.undo.split_at_mut(index + 1);
-      match previous[index].merge_slot_edit(&next[0]) {
+    if self.undo.len() == group.index + 2 && group.target == Some(target) {
+      let (previous, next) = self.undo.split_at_mut(group.index + 1);
+      match previous[group.index].merge_slot_edit(&next[0]) {
         Some(no_change) => {
           self.undo.pop();
           if no_change {
             self.undo.pop();
           }
         }
-        // A changed target or focus starts a new group at the latest entry.
-        None => index += 1,
+        None => group.index += 1,
       }
+    } else if self.undo.len() == group.index + 2 {
+      group.index += 1;
     }
-    self.slot_edit_group = Some(index);
+    group.target = Some(target);
+    self.slot_edit_group = Some(group);
   }
 }
 
@@ -821,7 +831,10 @@ impl AppState {
 
   pub(crate) fn begin_slot_edit_group(&mut self) {
     if self.history.slot_edit_group.is_none() {
-      self.history.slot_edit_group = Some(self.history.undo.len());
+      self.history.slot_edit_group = Some(SlotEditGroup {
+        index: self.history.undo.len(),
+        target: None,
+      });
     }
   }
 
@@ -885,13 +898,32 @@ impl AppState {
       .expect("a focused slot edit must prepare from the current state")
     {
       transaction.set_slot_history_focus(self.sequence.focus_index);
-      // Ordinary transactions close the group; preserve it for this slot edit.
-      let group = self.history.slot_edit_group.take();
+      let target = PatternElementTarget {
+        column: self.focus.track_column,
+        slots: PatternSelection {
+          anchor: position,
+          cursor: position,
+          sequence_index: self.sequence.focus_index,
+        },
+      };
       self
-        .apply_prepared_transaction(&transaction)
+        .apply_grouped_slot_edit(&transaction, target)
         .expect("a focused slot edit must apply to the state it was prepared from");
-      self.history.finish_grouped_slot_edit(group);
     }
+  }
+
+  fn apply_grouped_slot_edit(
+    &mut self,
+    transaction: &Transaction,
+    target: PatternElementTarget,
+  ) -> Result<()> {
+    let group = self.history.slot_edit_group.take();
+    if let Err(error) = self.apply_prepared_transaction(transaction) {
+      self.history.slot_edit_group = group;
+      return Err(error);
+    }
+    self.history.finish_grouped_slot_edit(group, target);
+    Ok(())
   }
 
   pub fn step_rows(&mut self) {

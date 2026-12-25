@@ -74,4 +74,7 @@ Try to isolate the concept of "element editing" (for event handling, rendering, 
 - Step 2: complete. Element adjustments and bounds prepare changed slots as
   one transaction, retaining the cursor's sequence occurrence and position.
   Build, formatting, Clippy, and tests passed.
-- Steps 3–6: remaining.
+- Step 3: complete. Consecutive transactions for the same element target merge
+  their changed slots, discard net-zero events, and retain history boundaries
+  and cursor focus. Build, formatting, Clippy, and tests passed.
+- Steps 4–6: remaining.

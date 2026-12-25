@@ -13,7 +13,7 @@
 //! values for undo. Transactions also retain optional display and focus context,
 //! which does not change the document events.
 //! Consecutive adjustments in pattern-element edit mode are coalesced into a
-//! single slot event, unless an intervening operation ends the group.
+//! single transaction, unless an intervening operation ends the group.
 //!
 //! # History locations
 //!
@@ -1031,34 +1031,55 @@ fn set_slot_bound(slot: &mut Slot, column: TrackColumn, maximum: bool, state: &A
 }
 
 impl Transaction {
-  /// Merge consecutive edits to the same focused slot.
+  /// Merge consecutive edits to the same element target.
   ///
   /// Returns `None` if the edits cannot be merged, or whether the merged edit
   /// restores the original value.
   pub(super) fn merge_slot_edit(&mut self, next: &Self) -> Option<bool> {
-    if self.events.len() != 1 || next.events.len() != 1 || self.history_focus != next.history_focus
+    if self.history_focus != next.history_focus {
+      return None;
+    }
+
+    let mut events: Vec<Event> = self.events.iter().cloned().collect();
+    if events
+      .iter()
+      .any(|event| !matches!(event, Event::SlotChanged { .. }))
     {
       return None;
     }
-    match (&mut self.events.head, &next.events.head) {
-      (
-        Event::SlotChanged {
-          target,
-          pattern_title,
-          before,
-          after,
-        },
-        Event::SlotChanged {
-          target: next_target,
-          pattern_title: next_title,
-          before: next_before,
-          after: next_after,
-        },
-      ) if target == next_target && pattern_title == next_title && after == next_before => {
+    for event in &next.events {
+      let Event::SlotChanged {
+        target: next_target,
+        pattern_title: next_title,
+        before: next_before,
+        after: next_after,
+      } = event
+      else {
+        return None;
+      };
+      if let Some(Event::SlotChanged {
+        pattern_title,
+        after,
+        ..
+      }) = events
+        .iter_mut()
+        .find(|event| matches!(event, Event::SlotChanged { target, .. } if target == next_target))
+      {
+        if pattern_title != next_title || after != next_before {
+          return None;
+        }
         *after = next_after.clone();
-        Some(before == after)
+      } else {
+        events.push(event.clone());
       }
-      _ => None,
+    }
+    events
+      .retain(|event| matches!(event, Event::SlotChanged { before, after, .. } if before != after));
+    if let Some(events) = NonEmpty::from_vec(events) {
+      self.events = events;
+      Some(false)
+    } else {
+      Some(true)
     }
   }
 
@@ -1484,6 +1505,127 @@ mod tests {
       state.patterns[0].get_note(0, 1).unwrap().velocity,
       Velocity(51)
     );
+  }
+
+  fn grouped_element_edit(state: &mut AppState, target: PatternElementTarget, edit: ElementEdit) {
+    state.begin_slot_edit_group();
+    if let Some(transaction) = (Command::EditElements { target, edit })
+      .prepare(state)
+      .unwrap()
+    {
+      state.apply_grouped_slot_edit(&transaction, target).unwrap();
+    }
+  }
+
+  #[test]
+  fn grouped_element_edits_merge_changing_slot_sets_and_restore_cursor() {
+    let (mut state, mut target) = element_fixture(false);
+    state.instruments = Instruments::DirectMapped(vec![]);
+    let mut first = state.patterns[0].get_note(0, 0).unwrap();
+    first.velocity = Velocity(98);
+    let mut second = state.patterns[0].get_note(0, 1).unwrap();
+    second.velocity = Velocity(99);
+    state.patterns[0].tracks[0].notes[0] = Some(Slot::Note(first));
+    state.patterns[0].tracks[1].notes[0] = Some(Slot::Note(second));
+    state.sequence.titles.push("Pattern".to_owned());
+    state.sequence.focus_index = 1;
+    state.focus.row_index = 2;
+    state.focus.track_index = 1;
+    target.slots.sequence_index = 1;
+    target.column = TrackColumn::Velocity;
+    let original = state.patterns[0].clone();
+    let up = ElementEdit::Adjust {
+      increase: true,
+      small_step: true,
+    };
+    let down = ElementEdit::Adjust {
+      increase: false,
+      small_step: true,
+    };
+
+    grouped_element_edit(&mut state, target, up);
+    assert_eq!(state.undo_history()[0].events().count(), 1);
+    grouped_element_edit(&mut state, target, down);
+    assert_eq!(state.undo_history().len(), 1);
+    assert_eq!(state.undo_history()[0].events().count(), 1);
+    grouped_element_edit(&mut state, target, up);
+    assert_eq!(state.undo_history().len(), 1);
+    assert_eq!(state.undo_history()[0].events().count(), 1);
+    let changed = state.patterns[0].clone();
+
+    state.sequence.focus_index = 0;
+    state.focus.row_index = 0;
+    state.focus.track_index = 0;
+    assert!(state.undo().unwrap());
+    assert_eq!(state.patterns[0], original);
+    assert_eq!(state.sequence.focus_index, 1);
+    assert_eq!((state.focus.row_index, state.focus.track_index), (2, 1));
+    assert!(state.redo().unwrap());
+    assert_eq!(state.patterns[0], changed);
+  }
+
+  #[test]
+  fn grouped_element_edits_drop_net_zero_and_handle_redo_branching() {
+    let (mut state, mut target) = element_fixture(true);
+    target.column = TrackColumn::Note;
+    let original = state.patterns[0].clone();
+    let up = ElementEdit::Adjust {
+      increase: true,
+      small_step: true,
+    };
+    let down = ElementEdit::Adjust {
+      increase: false,
+      small_step: true,
+    };
+    state.rename_song("Earlier".to_owned()).unwrap();
+
+    grouped_element_edit(&mut state, target, up);
+    assert_eq!(state.undo_history()[1].events().count(), 2);
+    grouped_element_edit(&mut state, target, down);
+    assert_eq!(state.patterns[0], original);
+    assert_eq!(state.undo_history().len(), 1);
+    grouped_element_edit(&mut state, target, up);
+    assert_eq!(state.undo_history().len(), 2);
+    assert!(state.undo().unwrap());
+    assert_eq!(state.patterns[0], original);
+    assert_eq!(state.redo_history().len(), 1);
+
+    // A no-op keeps redo, while a changed edit creates a new branch.
+    let empty_target = PatternElementTarget {
+      slots: PatternSelection {
+        anchor: PatternPosition {
+          row_index: 1,
+          track_index: 0,
+        },
+        cursor: PatternPosition {
+          row_index: 1,
+          track_index: 0,
+        },
+        ..target.slots
+      },
+      ..target
+    };
+    grouped_element_edit(&mut state, empty_target, up);
+    assert_eq!(state.redo_history().len(), 1);
+    grouped_element_edit(&mut state, target, up);
+    assert!(state.redo_history().is_empty());
+  }
+
+  #[test]
+  fn grouped_element_edits_separate_changed_targets() {
+    let (mut state, mut target) = element_fixture(false);
+    target.column = TrackColumn::Note;
+    let up = ElementEdit::Adjust {
+      increase: true,
+      small_step: true,
+    };
+    grouped_element_edit(&mut state, target, up);
+    let first = state.patterns[0].clone();
+    target.slots.anchor.track_index = 1;
+    grouped_element_edit(&mut state, target, up);
+    assert_eq!(state.undo_history().len(), 2);
+    assert!(state.undo().unwrap());
+    assert_eq!(state.patterns[0], first);
   }
 
   #[test]
