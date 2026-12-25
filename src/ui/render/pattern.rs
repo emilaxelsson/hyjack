@@ -249,15 +249,15 @@ pub fn draw_pattern_panel(
   } else {
     TrackActivity::Inactive
   };
-  let editing_track_index = matches!(mode, UIMode::EditPatternElement)
-    .then(|| state.pattern_element_target().slots.cursor.track_index);
+  let editing_target = (is_active && matches!(mode, UIMode::EditPatternElement))
+    .then(|| state.pattern_element_target());
   draw_tracks(
     current_pattern,
     state.track_titles(),
     &mut scroll_view,
     focused_row_area,
     track_activity,
-    editing_track_index,
+    editing_target,
     state.pattern_selection(),
   );
 
@@ -422,7 +422,11 @@ mod tests {
         } else {
           SELECTED_INACTIVE_FOCUSED_ROW_STYLE.bg.unwrap()
         };
-        assert_background(buffer, x, 5, expected_bg);
+        assert_eq!(buffer[(x, 5)].bg, expected_bg);
+        assert_eq!(
+          buffer[(x, 5)].modifier.contains(Modifier::UNDERLINED),
+          mode == UIMode::EditPatternElement && (x == 8 || x == 24)
+        );
       }
       assert_eq!(
         buffer[(32, 5)].bg,
@@ -484,5 +488,120 @@ mod tests {
     assert!(!buffer[(15, 5)].modifier.contains(Modifier::UNDERLINED));
     assert!(backend.cursor_visible());
     assert_eq!(backend.cursor_position(), Position::new(28, 4));
+  }
+
+  #[test]
+  fn editing_marks_each_target_column_without_losing_selection_or_cursor() {
+    for (column, offset, width) in [
+      (TrackColumn::Note, 0, 3),
+      (TrackColumn::Instrument, 4, 2),
+      (TrackColumn::Velocity, 8, 2),
+      (TrackColumn::Effect, 12, 3),
+    ] {
+      let mut state = selection_state();
+      state.focus.track_column = column;
+      let mut terminal = Terminal::new(TestBackend::new(65, 12)).unwrap();
+      let mut scroll = ScrollViewState::default();
+      render_pattern(
+        &mut terminal,
+        &state,
+        &UIMode::EditPatternElement,
+        &mut scroll,
+      );
+
+      let backend = terminal.backend();
+      let buffer = backend.buffer();
+      for y in 2..=5 {
+        for x in 0..31 {
+          let within_column = x % 16 >= offset && x % 16 < offset + width && x != 15;
+          assert_eq!(
+            buffer[(x, y)].modifier.contains(Modifier::UNDERLINED),
+            within_column,
+            "{column:?} at ({x}, {y})"
+          );
+        }
+      }
+      assert_eq!(buffer[(offset, 3)].bg, PATTERN_SELECTION_STYLE.bg.unwrap());
+      assert!(backend.cursor_visible());
+      assert_eq!(backend.cursor_position(), Position::new(16 + offset, 5));
+    }
+  }
+
+  #[test]
+  fn editing_target_follows_scrolling_and_reverse_selection() {
+    let mut state = selection_state();
+    state.focus.row_index = 4;
+    state.focus.track_index = 2;
+    state.focus.track_column = TrackColumn::Effect;
+    state.set_pattern_selection(PatternPosition {
+      row_index: 6,
+      track_index: 1,
+    });
+    let mut terminal = Terminal::new(TestBackend::new(35, 10)).unwrap();
+    let mut scroll = ScrollViewState::with_offset(Position::new(16, 2));
+    render_pattern(
+      &mut terminal,
+      &state,
+      &UIMode::EditPatternElement,
+      &mut scroll,
+    );
+    let backend = terminal.backend();
+    let buffer = backend.buffer();
+    for y in 4..=6 {
+      for x in [12, 13, 14, 28, 29, 30] {
+        assert!(buffer[(x, y)].modifier.contains(Modifier::UNDERLINED));
+      }
+      assert!(!buffer[(11, y)].modifier.contains(Modifier::UNDERLINED));
+    }
+    assert!(!buffer[(12, 3)].modifier.contains(Modifier::UNDERLINED));
+    assert_eq!(buffer[(12, 5)].bg, PATTERN_SELECTION_STYLE.bg.unwrap());
+    assert_eq!(backend.cursor_position(), Position::new(28, 4));
+  }
+
+  #[test]
+  fn single_slot_editing_and_inactive_panel_keep_their_styles() {
+    let mut state = selection_state();
+    state.clear_pattern_selection();
+    let mut terminal = Terminal::new(TestBackend::new(65, 12)).unwrap();
+    let mut scroll = ScrollViewState::default();
+    render_pattern(
+      &mut terminal,
+      &state,
+      &UIMode::EditPatternElement,
+      &mut scroll,
+    );
+    let buffer = terminal.backend().buffer();
+    assert!(buffer[(24, 5)].modifier.contains(Modifier::UNDERLINED));
+    assert!(!buffer[(24, 4)].modifier.contains(Modifier::UNDERLINED));
+    assert_eq!(
+      buffer[(24, 5)].bg,
+      crate::ui::render::style::ELEMENT_EDITING_FOCUSED_ROW_BG
+    );
+
+    state.set_pattern_selection(PatternPosition {
+      row_index: 0,
+      track_index: 0,
+    });
+    terminal
+      .draw(|frame| {
+        draw_pattern_panel(
+          frame,
+          &UIMode::EditPatternElement,
+          &state,
+          false,
+          &mut scroll,
+          frame.area(),
+        );
+      })
+      .unwrap();
+    let backend = terminal.backend();
+    assert!(!backend.cursor_visible());
+    assert_background(
+      backend.buffer(),
+      24,
+      5,
+      SELECTED_INACTIVE_FOCUSED_ROW_STYLE.bg.unwrap(),
+    );
+    assert_background(backend.buffer(), 8, 3, PATTERN_SELECTION_STYLE.bg.unwrap());
   }
 }

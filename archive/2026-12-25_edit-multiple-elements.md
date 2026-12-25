@@ -80,4 +80,8 @@ Try to isolate the concept of "element editing" (for event handling, rendering, 
 - Step 4: complete. Element-editing keys apply to the shared target, retaining
   selection, focused-note copying, restrictions, and shortcuts. Build,
   formatting, Clippy, and tests passed.
-- Steps 5–6: remaining.
+- Step 5: complete. The edited column is underlined across the target rectangle,
+  preserving selection and focused-row backgrounds, scrolling, cursor
+  visibility, and inactive-panel styles. Build, formatting, Clippy, and tests
+  passed.
+- Step 6: remaining.
