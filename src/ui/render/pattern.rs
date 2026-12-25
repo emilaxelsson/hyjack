@@ -25,11 +25,12 @@ struct NoteInfo {
 
 /// Compute the logical position of the current focus in the pattern area.
 fn pattern_focus_position(state: &AppState) -> Position {
+  let target = state.pattern_element_target();
   let cursor_x_offset =
-    track_start_offset(state.focus.track_index) + track_column_offset(&state.focus.track_column);
+    track_start_offset(target.slots.cursor.track_index) + track_column_offset(&target.column);
   Position {
     x: cursor_x_offset as u16,
-    y: state.focus.row_index as u16,
+    y: target.slots.cursor.row_index as u16,
   }
 }
 
@@ -248,8 +249,8 @@ pub fn draw_pattern_panel(
   } else {
     TrackActivity::Inactive
   };
-  let editing_track_index =
-    matches!(mode, UIMode::EditPatternElement).then_some(state.focus.track_index);
+  let editing_track_index = matches!(mode, UIMode::EditPatternElement)
+    .then(|| state.pattern_element_target().slots.cursor.track_index);
   draw_tracks(
     current_pattern,
     state.track_titles(),
