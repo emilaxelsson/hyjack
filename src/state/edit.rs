@@ -1441,7 +1441,7 @@ mod tests {
   }
 
   #[test]
-  fn element_edit_is_atomic_and_restores_cursor_occurrence() {
+  fn element_edit_undo_restores_cursor_occurrence() {
     let (mut state, mut target) = element_fixture(false);
     state.sequence.titles.push("Pattern".to_owned());
     state.sequence.focus_index = 1;
@@ -1484,7 +1484,12 @@ mod tests {
       state.patterns[0].get_note(0, 1).unwrap().velocity,
       Velocity(51)
     );
+  }
 
+  #[test]
+  fn stale_element_edit_rolls_back_earlier_slot_changes() {
+    let (mut state, mut target) = element_fixture(false);
+    target.column = TrackColumn::Velocity;
     let stale = Command::EditElements {
       target,
       edit: ElementEdit::SetBound { maximum: false },
@@ -1492,6 +1497,7 @@ mod tests {
     .prepare(&state)
     .unwrap()
     .unwrap();
+    // Make only the second event stale, after the first event can be applied.
     state
       .execute(Command::EditSlot {
         target: SlotTarget {
