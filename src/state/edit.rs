@@ -15,31 +15,10 @@
 //! Consecutive adjustments in pattern-element edit mode are coalesced into a
 //! single transaction, unless an intervening operation ends the group.
 //!
-//! # History locations
-//!
-//! History descriptions capture names and positions at edit time. Displayed rows
-//! and sequence positions are one-based; pattern insertions identify the sequence
-//! entry they follow, and velocity normalization reports the number of changed
-//! slots.
-//!
-//! Undo and redo restore the affected location when it is known. UI slot edits
-//! record the focused sequence occurrence as well as the track and row, even
-//! when a pattern appears multiple times. Sequence edits record positions before
-//! and after the edit; if an entry was removed, focus moves to a nearby remaining
-//! position. Clipboard edits record the cursor position from which they were
-//! issued, even when that slot is unchanged. A unique sequence title moved to
-//! the pool remains focusable there.
-//! Selection is captured when the transaction is applied and restored only when
-//! its pattern, cursor, and bounds are compatible with the restored location.
-//!
 //! A programmatic slot edit may not identify an occurrence of a repeated pattern.
 //! Likewise, a transaction applied to another state cannot assume its saved
 //! sequence index refers to the same occurrence. Such edits use a location only
-//! when the pattern has a unique occurrence in the target state. If no location
-//! is available or its pattern no longer matches, focus is left unchanged apart
-//! from bounds clamping. Song-wide edits, including save normalization, have no
-//! single focus location. After a successful undo or redo without a usable location,
-//! the UI shows a banner (see `undo_redo_banner`).
+//! when the pattern has a unique occurrence in the target state.
 
 use anyhow::{Result, ensure};
 use nonempty::NonEmpty;

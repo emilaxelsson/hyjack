@@ -50,3 +50,17 @@ With an active selection:
   * Only existing elements are edited; empty slots and missing elements remain unchanged.
   * Copying note attributes leaves the editor settings unchanged if the cursor slot has no note; it does not change other selected slots.
   * Each adjustment is atomic. Consecutive adjustments in the same editing session form one undoable group unless interrupted; a group with no net change leaves no history entry.
+
+
+
+## Undo and redo
+
+Undo history is kept only for the current session. History descriptions capture names and positions at edit time. Displayed rows and sequence positions are one-based; pattern insertions identify the sequence entry they follow, and velocity normalization reports the number of changed slots.
+
+Undo and redo restore the affected location when it is known:
+
+  * Slot edits restore the track, row and focused sequence occurrence, even when a pattern appears multiple times.
+  * Sequence edits restore the positions from before or after the edit. If an entry was removed, focus moves to a nearby remaining position. A unique sequence title moved to the pool remains focusable there.
+  * Clipboard edits restore the cursor position from which they were issued, even when that slot was unchanged.
+
+A selection is restored only when its pattern, cursor and bounds are compatible with the restored location. If no location is available or its pattern no longer matches, focus is left unchanged apart from bounds clamping. Song-wide edits, including save normalization, have no single focus location. After a successful undo or redo without a usable location, a banner is shown.
