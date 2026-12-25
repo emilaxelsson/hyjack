@@ -1,18 +1,17 @@
 use nonempty::NonEmpty;
 use ratatui::Frame;
 use ratatui::layout::{Offset, Position, Rect, Size};
-use ratatui::style::Style;
+use ratatui::style::{Modifier, Style};
 use ratatui::widgets::{Block, Paragraph};
 use tui_scrollview::{ScrollView, ScrollViewState, ScrollbarVisibility};
 
 use crate::state::pattern::{
-  Effect, NoteEffect, Octave, Pattern, PatternSelection, Semitone, Slot, SongEffect, Track,
-  TrackColumn,
+  Effect, NoteEffect, Octave, Pattern, PatternElementTarget, PatternSelection, Semitone, Slot,
+  SongEffect, TrackColumn,
 };
 use crate::ui::common::rect_from_origin;
 use crate::ui::render::style::{
-  ELEMENT_EDITING_FOCUSED_ROW_STYLE, FOCUSED_ROW_STYLE, INACTIVE_FOCUSED_ROW_STYLE,
-  PANEL_AREA_STYLE, PATTERN_SELECTION_STYLE, SELECTED_ELEMENT_EDITING_FOCUSED_ROW_STYLE,
+  FOCUSED_ROW_STYLE, INACTIVE_FOCUSED_ROW_STYLE, PANEL_AREA_STYLE, PATTERN_SELECTION_STYLE,
   SELECTED_FOCUSED_ROW_STYLE, SELECTED_INACTIVE_FOCUSED_ROW_STYLE, SUB_TITLE_STYLE, default_block,
 };
 
@@ -59,6 +58,13 @@ pub fn track_column_offset(column: &TrackColumn) -> usize {
   }
 }
 
+fn track_column_width(column: &TrackColumn) -> u16 {
+  match column {
+    TrackColumn::Instrument | TrackColumn::Velocity => 2,
+    TrackColumn::Note | TrackColumn::Effect => 3,
+  }
+}
+
 /// Compute the starting x offset of a track based on its index in the pattern.
 pub fn track_start_offset(track_index: usize) -> usize {
   track_index * (TRACK_COLUMN_WIDTH as usize + 1)
@@ -70,8 +76,6 @@ pub enum TrackActivity {
   Inactive,
   /// The pattern panel is active.
   Active,
-  /// An element is being edited in this track.
-  ElementEditing,
 }
 
 impl TrackActivity {
@@ -79,10 +83,8 @@ impl TrackActivity {
     match (self, selected) {
       (Self::Inactive, false) => INACTIVE_FOCUSED_ROW_STYLE,
       (Self::Active, false) => FOCUSED_ROW_STYLE,
-      (Self::ElementEditing, false) => ELEMENT_EDITING_FOCUSED_ROW_STYLE,
       (Self::Inactive, true) => SELECTED_INACTIVE_FOCUSED_ROW_STYLE,
       (Self::Active, true) => SELECTED_FOCUSED_ROW_STYLE,
-      (Self::ElementEditing, true) => SELECTED_ELEMENT_EDITING_FOCUSED_ROW_STYLE,
     }
   }
 }
@@ -118,15 +120,45 @@ fn draw_track_background(
   );
 }
 
+/// Mark editing targets by adding underlining to the edited elements.
+fn mark_editing_target(
+  scroll_view: &mut ScrollView,
+  track_index: usize,
+  row_index: usize,
+  slot: &Slot,
+  target: PatternElementTarget,
+) {
+  let has_element = match target.column {
+    TrackColumn::Effect => slot.effect().is_some(),
+    TrackColumn::Note | TrackColumn::Instrument | TrackColumn::Velocity => slot.note().is_some(),
+  };
+  if !target.slots.rows().contains(&row_index) || !has_element {
+    return;
+  }
+  let area = Rect {
+    x: (track_start_offset(track_index) + track_column_offset(&target.column)) as u16,
+    y: row_index as u16,
+    width: track_column_width(&target.column),
+    height: 1,
+  };
+  // Overlay only the modifier so that text and selection backgrounds remain visible.
+  scroll_view.render_widget(
+    Block::default().style(Style::new().add_modifier(Modifier::UNDERLINED)),
+    area,
+  );
+}
+
 fn draw_track(
   scroll_view: &mut ScrollView,
   focused_row_area: Rect,
   activity: TrackActivity,
   track_index: usize,
-  track: Option<&Track>,
-  num_rows: usize,
+  pattern: &Pattern,
   selection: Option<PatternSelection>,
+  editing_target: Option<PatternElementTarget>,
 ) {
+  let num_rows = pattern.num_rows.get();
+  let track = pattern.tracks.get(track_index);
   let current_track_area = Rect {
     x: track_start_offset(track_index) as u16,
     y: 0,
@@ -140,6 +172,7 @@ fn draw_track(
     activity,
     selection.filter(|selection| selection.tracks().contains(&track_index)),
   );
+  let editing_target = editing_target.filter(|target| target.slots.tracks().contains(&track_index));
 
   for row_idx in 0..num_rows {
     let note = track
@@ -153,6 +186,9 @@ fn draw_track(
       height: 1,
     };
     scroll_view.render_widget(Paragraph::new(cell_text), cell_area);
+    if let (Some(target), Some(slot)) = (editing_target, note.as_ref()) {
+      mark_editing_target(scroll_view, track_index, row_idx, slot, target);
+    }
   }
 }
 
@@ -162,23 +198,18 @@ pub fn draw_tracks(
   scroll_view: &mut ScrollView,
   focused_row_area: Rect,
   activity: TrackActivity,
-  editing_track_index: Option<usize>,
+  editing_target: Option<PatternElementTarget>,
   selection: Option<PatternSelection>,
 ) {
   for track_index in 0..track_titles.len() {
-    let track_activity = if editing_track_index == Some(track_index) {
-      TrackActivity::ElementEditing
-    } else {
-      activity
-    };
     draw_track(
       scroll_view,
       focused_row_area,
-      track_activity,
+      activity,
       track_index,
-      current_pattern.tracks.get(track_index),
-      current_pattern.num_rows.get(),
+      current_pattern,
       selection,
+      editing_target,
     );
   }
 }

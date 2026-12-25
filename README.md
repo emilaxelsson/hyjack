@@ -181,14 +181,17 @@ Editing:
   * `Ctrl+Shift+V` – Mix-paste at the cursor, leaving destinations unchanged for empty source slots.
   * `Delete` – Remove selected notes, or remove only the effect if the effect column is focused. See [the deletion rules](./operation.md#deletion-in-the-pattern-panel) for details.
   * `Ctrl+Delete` – Clear the selected slots including all effects.
-  * `Enter` – Edit the focused pattern element. Enters a mode with the following controls:
-      - `Up`/`Down` – Increase/decrease value of the focused element.
+  * `Enter` – Edit the focused column in the selected slots (or focused slot). Enters a mode with the following controls:
+      - `Up`/`Down` – Increase/decrease each applicable value.
       - `PgUp`/`PgDown` – Increase/decrease value by a larger amount.
-      - `Home`/`End` – Set the focused element to its minimum/maximum.
+      - `Home`/`End` – Set each applicable value to its minimum/maximum.
       - `Enter`/`Esc` – Exit edit mode.
-      - `Ctrl+Enter` – Copy this note's attributes (octave, velocity and instrument) to the editor settings.
+      - `Ctrl+Enter` – Copy the cursor note's attributes (octave, velocity and instrument) to the editor settings and exit edit mode.
 
-See the [copy, cut and paste rules](./operation.md#copy-cut-and-paste-in-the-pattern-panel) for details.
+For details, see:
+
+  * [Copy, cut and paste](./operation.md#copy-cut-and-paste-in-the-pattern-panel)
+  * [Element-editing](./operation.md#element-editing-in-the-pattern-panel)
 
 When the effect column is focused:
 

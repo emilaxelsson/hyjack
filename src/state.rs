@@ -15,14 +15,14 @@ use nonempty::NonEmpty;
 use serde::{Deserialize, Serialize};
 
 use crate::state::edit::{
-  Command, HistoryPosition, RectangleEdit, SequenceEdit, SlotEdit, SlotTarget, Transaction,
-  prepare_rectangle_transaction,
+  Command, ElementEdit, HistoryPosition, RectangleEdit, SequenceEdit, SlotEdit, SlotTarget,
+  Transaction, prepare_rectangle_transaction,
 };
 use crate::state::editor_settings::EditorSettings;
 use crate::state::instruments::{InstrumentIndex, Instruments};
 use crate::state::pattern::{
-  Effect, Focus, Note, Pattern, PatternBounds, PatternDefaults, PatternPosition, PatternSelection,
-  TrackColumn, Velocity,
+  Effect, Focus, Note, Pattern, PatternBounds, PatternDefaults, PatternElementTarget,
+  PatternPosition, PatternSelection, TrackColumn, Velocity,
 };
 #[cfg(test)]
 use crate::state::pattern::{Octave, Semitone, Slot, Track};
@@ -85,32 +85,43 @@ pub struct AppState {
 struct History {
   undo: Vec<Transaction>,
   redo: Vec<Transaction>,
-  // Index of the group's entry, or the next insertion point if it has no net change.
-  slot_edit_group: Option<usize>,
+  slot_edit_group: Option<SlotEditGroup>,
+}
+
+#[derive(Clone)]
+struct SlotEditGroup {
+  // The entry's index, or the next insertion point if there is no net change.
+  index: usize,
+  target: Option<PatternElementTarget>,
 }
 
 impl History {
-  fn finish_grouped_slot_edit(&mut self, group: Option<usize>) {
-    let Some(mut index) = group else {
+  fn finish_grouped_slot_edit(
+    &mut self,
+    group: Option<SlotEditGroup>,
+    target: PatternElementTarget,
+  ) {
+    let Some(mut group) = group else {
       return;
     };
 
-    // The new entry follows the group's entry unless this is its first change
-    // or earlier adjustments returned the slot to its original value.
-    if self.undo.len() == index + 2 {
-      let (previous, next) = self.undo.split_at_mut(index + 1);
-      match previous[index].merge_slot_edit(&next[0]) {
+    // A prior net-zero group has no entry, so its next edit starts at index.
+    if self.undo.len() == group.index + 2 && group.target == Some(target) {
+      let (previous, next) = self.undo.split_at_mut(group.index + 1);
+      match previous[group.index].merge_slot_edit(&next[0]) {
         Some(no_change) => {
           self.undo.pop();
           if no_change {
             self.undo.pop();
           }
         }
-        // A changed target or focus starts a new group at the latest entry.
-        None => index += 1,
+        None => group.index += 1,
       }
+    } else if self.undo.len() == group.index + 2 {
+      group.index += 1;
     }
-    self.slot_edit_group = Some(index);
+    group.target = Some(target);
+    self.slot_edit_group = Some(group);
   }
 }
 
@@ -285,6 +296,19 @@ impl AppState {
         && *selection.rows().end() < self.current_pattern_bounds().num_rows.get()
         && *selection.tracks().end() < self.current_pattern_bounds().num_tracks.get()
     })
+  }
+
+  /// Resolve the current editing column and selection, or the cursor slot alone.
+  pub fn pattern_element_target(&self) -> PatternElementTarget {
+    let cursor = PatternPosition::from(&self.focus);
+    PatternElementTarget {
+      column: self.focus.track_column,
+      slots: self.pattern_selection().unwrap_or(PatternSelection {
+        anchor: cursor,
+        cursor,
+        sequence_index: self.sequence.focus_index,
+      }),
+    }
   }
 
   pub fn set_pattern_selection(&mut self, anchor: PatternPosition) {
@@ -783,24 +807,43 @@ impl AppState {
 
   /// Adjust the value in the focused pattern column.
   pub fn adjust_focused_note(&mut self, increase: bool, small_step: bool) {
-    self.edit_focused_slot(SlotEdit::Adjust {
-      column: self.focus.track_column,
-      increase,
-      small_step,
-    });
+    let target = self.pattern_element_target();
+    self.edit_slot_at(
+      target.slots.cursor,
+      SlotEdit::Adjust {
+        column: target.column,
+        increase,
+        small_step,
+      },
+    );
   }
 
   /// Set the value in the focused pattern column to its minimum or maximum.
   pub fn set_focused_note_to_bound(&mut self, maximum: bool) {
-    self.edit_focused_slot(SlotEdit::SetBound {
-      column: self.focus.track_column,
-      maximum,
-    });
+    let target = self.pattern_element_target();
+    self.edit_slot_at(
+      target.slots.cursor,
+      SlotEdit::SetBound {
+        column: target.column,
+        maximum,
+      },
+    );
+  }
+
+  pub(crate) fn edit_pattern_elements(&mut self, edit: ElementEdit) -> Result<()> {
+    let target = self.pattern_element_target();
+    if let Some(transaction) = (Command::EditElements { target, edit }).prepare(self)? {
+      self.apply_grouped_slot_edit(&transaction, target)?;
+    }
+    Ok(())
   }
 
   pub(crate) fn begin_slot_edit_group(&mut self) {
     if self.history.slot_edit_group.is_none() {
-      self.history.slot_edit_group = Some(self.history.undo.len());
+      self.history.slot_edit_group = Some(SlotEditGroup {
+        index: self.history.undo.len(),
+        target: None,
+      });
     }
   }
 
@@ -845,10 +888,14 @@ impl AppState {
   }
 
   fn edit_focused_slot(&mut self, edit: SlotEdit) {
+    self.edit_slot_at(PatternPosition::from(&self.focus), edit);
+  }
+
+  fn edit_slot_at(&mut self, position: PatternPosition, edit: SlotEdit) {
     let target = SlotTarget {
       pattern_index: self.get_current_pattern_index(),
-      row_index: self.focus.row_index,
-      track_index: self.focus.track_index,
+      row_index: position.row_index,
+      track_index: position.track_index,
     };
     if target.row_index >= self.patterns[target.pattern_index].num_rows.get()
       || target.track_index >= self.track_titles.len()
@@ -860,13 +907,32 @@ impl AppState {
       .expect("a focused slot edit must prepare from the current state")
     {
       transaction.set_slot_history_focus(self.sequence.focus_index);
-      // Ordinary transactions close the group; preserve it for this slot edit.
-      let group = self.history.slot_edit_group.take();
+      let target = PatternElementTarget {
+        column: self.focus.track_column,
+        slots: PatternSelection {
+          anchor: position,
+          cursor: position,
+          sequence_index: self.sequence.focus_index,
+        },
+      };
       self
-        .apply_prepared_transaction(&transaction)
+        .apply_grouped_slot_edit(&transaction, target)
         .expect("a focused slot edit must apply to the state it was prepared from");
-      self.history.finish_grouped_slot_edit(group);
     }
+  }
+
+  fn apply_grouped_slot_edit(
+    &mut self,
+    transaction: &Transaction,
+    target: PatternElementTarget,
+  ) -> Result<()> {
+    let group = self.history.slot_edit_group.take();
+    if let Err(error) = self.apply_prepared_transaction(transaction) {
+      self.history.slot_edit_group = group;
+      return Err(error);
+    }
+    self.history.finish_grouped_slot_edit(group, target);
+    Ok(())
   }
 
   pub fn step_rows(&mut self) {
@@ -972,6 +1038,44 @@ mod tests {
     let loaded = AppState::load_from_file(&path).unwrap();
     std::fs::remove_file(path).unwrap();
     loaded
+  }
+
+  #[test]
+  fn element_target_resolves_selection_or_cursor_without_persisting_it() {
+    let mut state = test_state();
+    state.patterns[0].num_rows = NonZero::new(4).unwrap();
+    state.track_titles.push("Track 2".to_owned());
+    state.focus.row_index = 1;
+    state.focus.track_index = 0;
+    state.focus.track_column = TrackColumn::Effect;
+    let cursor = PatternPosition::from(&state.focus);
+
+    let single = state.pattern_element_target();
+    assert_eq!(single.column, TrackColumn::Effect);
+    assert_eq!(single.slots.anchor, cursor);
+    assert_eq!(single.slots.cursor, cursor);
+    assert_eq!(single.slots.sequence_index, state.sequence.focus_index);
+
+    let anchor = PatternPosition {
+      row_index: 3,
+      track_index: 1,
+    };
+    state.set_pattern_selection(anchor);
+    let target = state.pattern_element_target();
+    assert_eq!(target.column, TrackColumn::Effect);
+    assert_eq!(target.slots.anchor, anchor);
+    assert_eq!(target.slots.cursor, cursor);
+    assert_eq!(target.slots.rows(), 1..=3);
+    assert_eq!(target.slots.tracks(), 0..=1);
+
+    let loaded: AppState = serde_json::from_value(serde_json::to_value(&state).unwrap()).unwrap();
+    assert_eq!(loaded.pattern_element_target(), single);
+    assert!(!state.has_unsaved_changes());
+
+    state.focus.row_index = 2;
+    let stale = state.pattern_element_target();
+    assert_eq!(stale.slots.anchor, PatternPosition::from(&state.focus));
+    assert_eq!(stale.slots.anchor, stale.slots.cursor);
   }
 
   #[test]

@@ -25,11 +25,12 @@ struct NoteInfo {
 
 /// Compute the logical position of the current focus in the pattern area.
 fn pattern_focus_position(state: &AppState) -> Position {
+  let target = state.pattern_element_target();
   let cursor_x_offset =
-    track_start_offset(state.focus.track_index) + track_column_offset(&state.focus.track_column);
+    track_start_offset(target.slots.cursor.track_index) + track_column_offset(&target.column);
   Position {
     x: cursor_x_offset as u16,
-    y: state.focus.row_index as u16,
+    y: target.slots.cursor.row_index as u16,
   }
 }
 
@@ -248,15 +249,15 @@ pub fn draw_pattern_panel(
   } else {
     TrackActivity::Inactive
   };
-  let editing_track_index =
-    matches!(mode, UIMode::EditPatternElement).then_some(state.focus.track_index);
+  let editing_target = (is_active && matches!(mode, UIMode::EditPatternElement))
+    .then(|| state.pattern_element_target());
   draw_tracks(
     current_pattern,
     state.track_titles(),
     &mut scroll_view,
     focused_row_area,
     track_activity,
-    editing_track_index,
+    editing_target,
     state.pattern_selection(),
   );
 
@@ -318,12 +319,12 @@ mod tests {
   use ratatui::style::{Color, Modifier};
 
   use super::*;
-  use crate::state::pattern::{PatternPosition, TrackColumn};
+  use crate::state::pattern::{Effect, PatternPosition, Slot, SongEffect, Track, TrackColumn};
   use crate::ui::render::style::{
-    INACTIVE_FOCUSED_ROW_BG, PANEL_AREA_BG, PATTERN_SELECTION_STYLE,
-    SELECTED_ELEMENT_EDITING_FOCUSED_ROW_STYLE, SELECTED_FOCUSED_ROW_STYLE,
+    INACTIVE_FOCUSED_ROW_BG, PANEL_AREA_BG, PATTERN_SELECTION_STYLE, SELECTED_FOCUSED_ROW_STYLE,
     SELECTED_INACTIVE_FOCUSED_ROW_STYLE,
   };
+  use crate::utils::TwoDigits;
 
   fn selection_state() -> AppState {
     let mut state = crate::state::test_state();
@@ -353,6 +354,19 @@ mod tests {
         draw_pattern_panel(frame, mode, state, active, scroll, frame.area());
       })
       .unwrap();
+  }
+
+  fn fill_tracks_with_notes_and_effects(state: &mut AppState) {
+    let pattern = &mut state.test_patterns_mut()[0];
+    let mut note = pattern.get_note(0, 0).unwrap();
+    note.effect = Some(Effect::Song(SongEffect::SetTempo(
+      TwoDigits::new(25).unwrap(),
+    )));
+    pattern.tracks = (0..4)
+      .map(|_| Track {
+        notes: vec![Some(Slot::Note(note.clone())); pattern.num_rows.get()],
+      })
+      .collect();
   }
 
   fn assert_background(buffer: &Buffer, x: u16, y: u16, background: Color) {
@@ -389,7 +403,8 @@ mod tests {
 
   #[test]
   fn selected_focused_row_and_cursor_reflect_panel_activity() {
-    let state = selection_state();
+    let mut state = selection_state();
+    fill_tracks_with_notes_and_effects(&mut state);
     for (mode, active, selected_focus_bg) in [
       (
         UIMode::EditPattern,
@@ -399,7 +414,7 @@ mod tests {
       (
         UIMode::EditPatternElement,
         true,
-        SELECTED_ELEMENT_EDITING_FOCUSED_ROW_STYLE.bg.unwrap(),
+        SELECTED_FOCUSED_ROW_STYLE.bg.unwrap(),
       ),
       (
         UIMode::EditSequence,
@@ -413,15 +428,11 @@ mod tests {
       let backend = terminal.backend();
       let buffer = backend.buffer();
       for x in [0, 3, 4, 8, 12, 14, 16, 20, 24, 28, 30] {
-        // Only the second selected track enters element-editing style.
-        let expected_bg = if x >= 16 {
-          selected_focus_bg
-        } else if active {
-          SELECTED_FOCUSED_ROW_STYLE.bg.unwrap()
-        } else {
-          SELECTED_INACTIVE_FOCUSED_ROW_STYLE.bg.unwrap()
-        };
-        assert_background(buffer, x, 5, expected_bg);
+        assert_eq!(buffer[(x, 5)].bg, selected_focus_bg);
+        assert_eq!(
+          buffer[(x, 5)].modifier.contains(Modifier::UNDERLINED),
+          mode == UIMode::EditPatternElement && (x == 8 || x == 24)
+        );
       }
       assert_eq!(
         buffer[(32, 5)].bg,
@@ -483,5 +494,221 @@ mod tests {
     assert!(!buffer[(15, 5)].modifier.contains(Modifier::UNDERLINED));
     assert!(backend.cursor_visible());
     assert_eq!(backend.cursor_position(), Position::new(28, 4));
+  }
+
+  #[test]
+  fn editing_marks_each_target_column_without_losing_selection_or_cursor() {
+    for (column, offset, width) in [
+      (TrackColumn::Note, 0, 3),
+      (TrackColumn::Instrument, 4, 2),
+      (TrackColumn::Velocity, 8, 2),
+      (TrackColumn::Effect, 12, 3),
+    ] {
+      let mut state = selection_state();
+      fill_tracks_with_notes_and_effects(&mut state);
+      state.focus.track_column = column;
+      let mut terminal = Terminal::new(TestBackend::new(65, 12)).unwrap();
+      let mut scroll = ScrollViewState::default();
+      render_pattern(
+        &mut terminal,
+        &state,
+        &UIMode::EditPatternElement,
+        &mut scroll,
+      );
+
+      let backend = terminal.backend();
+      let buffer = backend.buffer();
+      for y in 2..=5 {
+        for x in 0..31 {
+          let within_column = x % 16 >= offset && x % 16 < offset + width && x != 15;
+          assert_eq!(
+            buffer[(x, y)].modifier.contains(Modifier::UNDERLINED),
+            within_column,
+            "{column:?} at ({x}, {y})"
+          );
+        }
+      }
+      assert_eq!(buffer[(offset, 3)].bg, PATTERN_SELECTION_STYLE.bg.unwrap());
+      assert!(backend.cursor_visible());
+      assert_eq!(backend.cursor_position(), Position::new(16 + offset, 5));
+    }
+  }
+
+  #[test]
+  fn editing_target_follows_scrolling_and_reverse_selection() {
+    let mut state = selection_state();
+    fill_tracks_with_notes_and_effects(&mut state);
+    state.focus.row_index = 4;
+    state.focus.track_index = 2;
+    state.focus.track_column = TrackColumn::Effect;
+    state.set_pattern_selection(PatternPosition {
+      row_index: 6,
+      track_index: 1,
+    });
+    let mut terminal = Terminal::new(TestBackend::new(35, 10)).unwrap();
+    let mut scroll = ScrollViewState::with_offset(Position::new(16, 2));
+    render_pattern(
+      &mut terminal,
+      &state,
+      &UIMode::EditPatternElement,
+      &mut scroll,
+    );
+    let backend = terminal.backend();
+    let buffer = backend.buffer();
+    for y in 4..=6 {
+      for x in [12, 13, 14, 28, 29, 30] {
+        assert!(buffer[(x, y)].modifier.contains(Modifier::UNDERLINED));
+      }
+      assert!(!buffer[(11, y)].modifier.contains(Modifier::UNDERLINED));
+    }
+    assert!(!buffer[(12, 3)].modifier.contains(Modifier::UNDERLINED));
+    assert_eq!(buffer[(12, 5)].bg, PATTERN_SELECTION_STYLE.bg.unwrap());
+    assert_eq!(backend.cursor_position(), Position::new(28, 4));
+  }
+
+  #[test]
+  fn single_slot_editing_and_inactive_panel_keep_their_styles() {
+    let mut state = selection_state();
+    fill_tracks_with_notes_and_effects(&mut state);
+    state.clear_pattern_selection();
+    let mut terminal = Terminal::new(TestBackend::new(65, 12)).unwrap();
+    let mut scroll = ScrollViewState::default();
+    render_pattern(
+      &mut terminal,
+      &state,
+      &UIMode::EditPatternElement,
+      &mut scroll,
+    );
+    let buffer = terminal.backend().buffer();
+    assert!(buffer[(24, 5)].modifier.contains(Modifier::UNDERLINED));
+    assert!(!buffer[(24, 4)].modifier.contains(Modifier::UNDERLINED));
+    assert_eq!(buffer[(24, 5)].bg, FOCUSED_ROW_BG);
+
+    state.set_pattern_selection(PatternPosition {
+      row_index: 0,
+      track_index: 0,
+    });
+    terminal
+      .draw(|frame| {
+        draw_pattern_panel(
+          frame,
+          &UIMode::EditPatternElement,
+          &state,
+          false,
+          &mut scroll,
+          frame.area(),
+        );
+      })
+      .unwrap();
+    let backend = terminal.backend();
+    assert!(!backend.cursor_visible());
+    assert_background(
+      backend.buffer(),
+      24,
+      5,
+      SELECTED_INACTIVE_FOCUSED_ROW_STYLE.bg.unwrap(),
+    );
+    assert_background(backend.buffer(), 8, 3, PATTERN_SELECTION_STYLE.bg.unwrap());
+  }
+
+  #[test]
+  fn editing_underlines_only_existing_elements_in_selected_slots() {
+    let mut state = selection_state();
+    let pattern = &mut state.test_patterns_mut()[0];
+    let note = pattern.get_note(0, 0).unwrap();
+    let effect = Effect::Song(SongEffect::SetTempo(TwoDigits::new(25).unwrap()));
+    let mut note_with_effect = note.clone();
+    note_with_effect.effect = Some(effect);
+    pattern.tracks = vec![
+      Track {
+        notes: vec![
+          Some(Slot::Note(note.clone())),
+          Some(Slot::Note(note_with_effect.clone())),
+          Some(Slot::OnlyEffect(effect)),
+          None,
+        ],
+      },
+      Track {
+        notes: vec![
+          Some(Slot::Note(note_with_effect)),
+          Some(Slot::OnlyEffect(effect)),
+          None,
+          Some(Slot::Note(note)),
+        ],
+      },
+    ];
+
+    for (column, offset, width, expected) in [
+      (
+        TrackColumn::Note,
+        0,
+        3,
+        [[true, true, false, false], [true, false, false, true]],
+      ),
+      (
+        TrackColumn::Instrument,
+        4,
+        2,
+        [[true, true, false, false], [true, false, false, true]],
+      ),
+      (
+        TrackColumn::Velocity,
+        8,
+        2,
+        [[true, true, false, false], [true, false, false, true]],
+      ),
+      (
+        TrackColumn::Effect,
+        12,
+        3,
+        [[false, true, true, false], [true, true, false, false]],
+      ),
+    ] {
+      state.focus.track_column = column;
+      let mut terminal = Terminal::new(TestBackend::new(65, 12)).unwrap();
+      let mut scroll = ScrollViewState::default();
+      render_pattern(
+        &mut terminal,
+        &state,
+        &UIMode::EditPatternElement,
+        &mut scroll,
+      );
+      let buffer = terminal.backend().buffer();
+      for (track, rows) in expected.iter().enumerate() {
+        for (row, &underlined) in rows.iter().enumerate() {
+          for x in offset..offset + width {
+            assert_eq!(
+              buffer[(track as u16 * 16 + x, row as u16 + 2)]
+                .modifier
+                .contains(Modifier::UNDERLINED),
+              underlined,
+              "{column:?}, track {track}, row {row}, offset {x}"
+            );
+          }
+        }
+      }
+    }
+  }
+
+  #[test]
+  fn empty_focused_slot_is_not_underlined_and_keeps_cursor() {
+    let mut state = selection_state();
+    state.clear_pattern_selection();
+    let mut terminal = Terminal::new(TestBackend::new(65, 12)).unwrap();
+    let mut scroll = ScrollViewState::default();
+    render_pattern(
+      &mut terminal,
+      &state,
+      &UIMode::EditPatternElement,
+      &mut scroll,
+    );
+    let backend = terminal.backend();
+    assert!(
+      !backend.buffer()[(24, 5)]
+        .modifier
+        .contains(Modifier::UNDERLINED)
+    );
+    assert!(backend.cursor_visible());
+    assert_eq!(backend.cursor_position(), Position::new(24, 5));
   }
 }

@@ -308,6 +308,13 @@ impl PatternSelection {
   }
 }
 
+/// Session-only target for editing one column across a rectangle of slots.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PatternElementTarget {
+  pub column: TrackColumn,
+  pub slots: PatternSelection,
+}
+
 impl Default for Focus {
   fn default() -> Self {
     Self {
