@@ -41,3 +41,12 @@ With an active selection:
   * `Ctrl+V` replaces whole destination slots; empty source slots clear them.
   * `Ctrl+Shift+V` skips empty source slots and replaces whole slots otherwise; it does not merge individual attributes.
   * Clipboard failures and invalid data are reported without changing the song. Cut clears the source only after copying succeeds.
+
+
+
+## Element editing in the pattern panel
+
+  * Adjustments apply independently, without making values equal. The selection and cursor remain in place.
+  * Only existing elements are edited; empty slots and missing elements remain unchanged.
+  * Copying note attributes leaves the editor settings unchanged if the cursor slot has no note; it does not change other selected slots.
+  * Each adjustment is atomic. Consecutive adjustments in the same editing session form one undoable group unless interrupted; a group with no net change leaves no history entry.

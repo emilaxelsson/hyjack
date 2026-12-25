@@ -84,4 +84,6 @@ Try to isolate the concept of "element editing" (for event handling, rendering, 
   preserving selection and focused-row backgrounds, scrolling, cursor
   visibility, and inactive-panel styles. Build, formatting, Clippy, and tests
   passed.
-- Step 6: remaining.
+- Step 6: complete. The keyboard controls and operational details describe
+  single- and multi-slot element editing. Build, formatting, Clippy, and tests
+  passed. No steps remain.
