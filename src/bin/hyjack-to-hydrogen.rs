@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 use std::{env, fs};
 
 use anyhow::{Context, Result, bail, ensure};
@@ -27,6 +28,7 @@ struct RenderNote {
   velocity: u8,
   key: u8,
   octave: u8,
+  auto_stop: bool,
 }
 
 struct Segment {
@@ -43,9 +45,21 @@ struct Segment {
 
 struct Event {
   time: f64,
+  time_nanos: i128,
   instrument: u32,
   pitch: u8,
   velocity: u8,
+  hyjack_instrument: u8,
+  track: usize,
+  auto_stop: bool,
+  context: String,
+}
+
+struct RowTiming {
+  time: f64,
+  duration: f64,
+  playback_time: Duration,
+  playback_duration: Duration,
 }
 
 fn child<'a, 'input>(node: Node<'a, 'input>, name: &str) -> Result<Node<'a, 'input>> {
@@ -102,13 +116,12 @@ fn row_tempo(pattern: &Pattern, row: usize) -> Option<u8> {
 fn collect_row_events(
   pattern: &Pattern,
   row: usize,
-  time: f64,
-  duration: f64,
+  timing: &RowTiming,
   instruments: &Instruments,
   template_instruments: &[u32],
   events: &mut Vec<Event>,
 ) -> Result<()> {
-  for track in &pattern.tracks {
+  for (track_index, track) in pattern.tracks.iter().enumerate() {
     if let Some(note) = track
       .notes
       .get(row)
@@ -135,15 +148,23 @@ fn collect_row_events(
           )
         })?;
       let offset = match note.effect {
-        Some(Effect::Note(NoteEffect::Delay(value))) => f64::from(value.get()),
-        Some(Effect::Note(NoteEffect::Advance(value))) => -f64::from(value.get()),
-        _ => 0.0,
+        Some(Effect::Note(NoteEffect::Delay(value))) => i128::from(value.get()),
+        Some(Effect::Note(NoteEffect::Advance(value))) => -i128::from(value.get()),
+        _ => 0,
       };
+      let time_nanos = (timing.playback_time.as_nanos() as i128
+        + timing.playback_duration.as_nanos() as i128 * offset / 100)
+        .max(0);
       events.push(Event {
-        time: (time + duration * offset / 100.0).max(0.0),
+        time: (timing.time + timing.duration * offset as f64 / 100.0).max(0.0),
+        time_nanos,
         instrument,
         pitch,
         velocity: note.midi_velocity(),
+        hyjack_instrument: note.instrument.0,
+        track: track_index,
+        auto_stop: instruments.auto_stop_note(note.instrument),
+        context: format!("pattern {:?}, row {row}", pattern.title),
       });
     }
   }
@@ -172,7 +193,7 @@ fn finish_pattern_segments(segments: &mut [Segment], title: &str) -> Result<()> 
   Ok(())
 }
 
-fn place_events(segments: &mut [Segment], events: Vec<Event>) {
+fn place_events(segments: &mut [Segment], events: Vec<Event>) -> Result<()> {
   for event in events {
     // Offsets can move notes across tempo slices or pattern boundaries.
     let mut index = segments.partition_point(|segment| segment.end <= event.time);
@@ -201,11 +222,109 @@ fn place_events(segments: &mut [Segment], events: Vec<Event>) {
       velocity: event.velocity,
       key: event.pitch % 12,
       octave: event.pitch / 12,
+      auto_stop: event.auto_stop,
     });
   }
   for segment in segments {
     segment.notes.sort_by_key(|note| note.position);
+    let mut simultaneous: HashMap<(usize, u32), (bool, bool, bool, bool)> = HashMap::new();
+    for note in &segment.notes {
+      let flags = simultaneous
+        .entry((note.position, note.instrument))
+        .or_default();
+      if note.velocity == 0 {
+        flags.0 = true;
+        flags.1 |= note.auto_stop;
+      } else {
+        flags.2 = true;
+        flags.3 |= note.auto_stop;
+      }
+      ensure!(
+        !(flags.0 && flags.2 && (flags.1 || flags.3)),
+        "pattern {:?}, Hydrogen tick {}: auto-stop note-off and note-on for instrument {} \
+         have an indeterminate playback order",
+        segment.base_name,
+        note.position,
+        note.instrument
+      );
+    }
   }
+  Ok(())
+}
+
+fn add_auto_stops(mut events: Vec<Event>) -> Result<Vec<Event>> {
+  if !events.iter().any(|event| event.auto_stop) {
+    return Ok(events);
+  }
+  // Playback dispatches equal-time events in track order.
+  events.sort_by_key(|event| (event.time_nanos, event.track));
+  let mut sounding = [None; 256];
+  let mut active: HashMap<u32, Vec<(u8, u8)>> = HashMap::new();
+  let mut result = Vec::new();
+  for event in events {
+    let index = usize::from(event.hyjack_instrument);
+    if event.auto_stop && event.velocity != 0 {
+      if let Some((instrument, pitch)) = sounding[index] {
+        ensure!(
+          active.get(&instrument).is_none_or(|notes| notes
+            .iter()
+            .all(|note| *note == (event.hyjack_instrument, pitch))),
+          "{}: Hydrogen auto-stop would also stop other notes on instrument {instrument}",
+          event.context
+        );
+        result.push(Event {
+          time: event.time,
+          time_nanos: event.time_nanos,
+          instrument,
+          pitch,
+          velocity: 0,
+          hyjack_instrument: event.hyjack_instrument,
+          track: event.track,
+          auto_stop: true,
+          context: event.context.clone(),
+        });
+        if let Some(notes) = active.get_mut(&instrument) {
+          notes.retain(|note| *note != (event.hyjack_instrument, pitch));
+        }
+      }
+      sounding[index] = Some((event.instrument, event.pitch));
+    } else if event.velocity == 0 {
+      if event.auto_stop {
+        ensure!(
+          active.get(&event.instrument).is_none_or(|notes| notes
+            .iter()
+            .all(|note| *note == (event.hyjack_instrument, event.pitch))),
+          "{}: Hydrogen note-off would also stop other notes on instrument {}",
+          event.context,
+          event.instrument
+        );
+      }
+      for (other_index, previous) in sounding.iter().enumerate() {
+        if let Some((instrument, pitch)) = previous {
+          ensure!(
+            *instrument != event.instrument || (other_index == index && *pitch == event.pitch),
+            "{}: Hydrogen note-off would also stop a different auto-stop note on instrument {}",
+            event.context,
+            event.instrument
+          );
+        }
+      }
+      if event.auto_stop && sounding[index] == Some((event.instrument, event.pitch)) {
+        sounding[index] = None;
+      }
+      if let Some(notes) = active.get_mut(&event.instrument) {
+        notes.retain(|note| note.1 != event.pitch);
+      }
+    }
+    if event.velocity != 0 {
+      active
+        .entry(event.instrument)
+        .or_default()
+        .push((event.hyjack_instrument, event.pitch));
+    }
+    result.push(event);
+  }
+  Ok(result)
 }
 
 fn timeline(song: &AppState, instruments: &[u32]) -> Result<Vec<Segment>> {
@@ -221,6 +340,7 @@ fn timeline(song: &AppState, instruments: &[u32]) -> Result<Vec<Segment>> {
   let mut segments: Vec<Segment> = Vec::new();
   let mut events = Vec::new();
   let mut time = 0.0;
+  let mut playback_time = Duration::ZERO;
   let mut bpm = song.initial_bpm().get();
   for title in song
     .sequence()
@@ -251,17 +371,25 @@ fn timeline(song: &AppState, instruments: &[u32]) -> Result<Vec<Segment>> {
           notes: Vec::new(),
         });
       }
+      let playback_duration =
+        Duration::from_secs(60).div_f64(f64::from(bpm) * f64::from(pattern.rows_per_beat.get()));
       let duration = 60.0 / (f64::from(bpm) * f64::from(pattern.rows_per_beat.get()));
+      let timing = RowTiming {
+        time,
+        duration,
+        playback_time,
+        playback_duration,
+      };
       collect_row_events(
         pattern,
         row,
-        time,
-        duration,
+        &timing,
         song.instruments(),
         instruments,
         &mut events,
       )?;
       time += duration;
+      playback_time += playback_duration;
       let segment = segments.last_mut().expect("a row starts a segment");
       segment.rows += 1;
       segment.end = time;
@@ -270,7 +398,7 @@ fn timeline(song: &AppState, instruments: &[u32]) -> Result<Vec<Segment>> {
     finish_pattern_segments(&mut segments[first_segment..], title)?;
   }
 
-  place_events(&mut segments, events);
+  place_events(&mut segments, add_auto_stops(events)?)?;
   Ok(segments)
 }
 
@@ -827,6 +955,338 @@ mod tests {
       ("7", "Cs0")
     );
     assert_eq!(text(notes[2], "note_off"), "true");
+  }
+
+  fn auto_stop_song(enabled: bool) -> SongFixture {
+    let mut song = song();
+    song.state = AppState::new_stub(
+      "Auto-stop".to_owned(),
+      NonZeroU8::new(90).unwrap(),
+      serde_json::from_value(serde_json::json!({
+        "CustomMapped": [
+          {
+            "name": "Kit",
+            "velocity_boundaries": [],
+            "auto_stop_note": enabled,
+            "mappings": [
+              { "input_max": 37, "target_instrument": 0, "output_start": 0 },
+              { "input_min": 38, "target_instrument": 1, "output_start": 38 }
+            ]
+          },
+          {
+            "name": "Other",
+            "velocity_boundaries": [],
+            "auto_stop_note": true,
+            "mappings": [{ "target_instrument": 1, "output_start": 0 }]
+          }
+        ]
+      }))
+      .unwrap(),
+    );
+    song.patterns.head.num_rows = NonZero::new(2).unwrap();
+    song
+  }
+
+  fn pitched_note(
+    instrument: u8,
+    semitone: u8,
+    velocity: u8,
+    effect: Option<Effect>,
+  ) -> Option<Slot> {
+    let mut slot = note(instrument, velocity, effect).unwrap();
+    let Slot::Note(note) = &mut slot else {
+      unreachable!();
+    };
+    note.semitone = Semitone(semitone);
+    Some(slot)
+  }
+
+  #[test]
+  fn auto_stop_tracks_resolved_notes_across_repeated_patterns() {
+    let mut song = auto_stop_song(true);
+    song.patterns.head.tracks = vec![Track {
+      notes: vec![pitched_note(0, 1, 99, None), pitched_note(0, 2, 99, None)],
+    }];
+    song.sequence.titles.push("Pattern 1".into());
+    song.sequence.end_of_song = 1;
+    let output = convert(&song.snapshot(), TEMPLATE).unwrap();
+    let document = Document::parse(&output).unwrap();
+    let root = document.root_element();
+    let groups: Vec<_> = child(root, "patternSequence")
+      .unwrap()
+      .children()
+      .filter(Node::is_element)
+      .map(|group| text(group, "patternID"))
+      .collect();
+    assert_eq!(groups, ["Pattern 1", "Pattern 1 copy"]);
+    let patterns: Vec<_> = child(root, "patternList")
+      .unwrap()
+      .children()
+      .filter(Node::is_element)
+      .collect();
+    let notes: Vec<Vec<_>> = patterns
+      .iter()
+      .map(|pattern| {
+        child(*pattern, "noteList")
+          .unwrap()
+          .children()
+          .filter(Node::is_element)
+          .map(|note| {
+            (
+              text(note, "position"),
+              text(note, "instrument"),
+              text(note, "key"),
+              text(note, "note_off"),
+            )
+          })
+          .collect()
+      })
+      .collect();
+    assert_eq!(
+      notes[0],
+      [
+        ("0", "42", "Cs0", "false"),
+        ("12", "42", "Cs0", "true"),
+        ("12", "7", "D0", "false")
+      ]
+    );
+    assert_eq!(
+      notes[1],
+      [
+        ("0", "7", "D0", "true"),
+        ("0", "42", "Cs0", "false"),
+        ("12", "42", "Cs0", "true"),
+        ("12", "7", "D0", "false")
+      ]
+    );
+  }
+
+  #[test]
+  fn auto_stop_obeys_event_time_and_explicit_note_offs() {
+    let mut song = auto_stop_song(true);
+    song.patterns.head.num_rows = NonZero::new(4).unwrap();
+    song.patterns.head.tracks = vec![Track {
+      notes: vec![
+        pitched_note(0, 1, 99, Some(Effect::Note(NoteEffect::Delay(value(50))))),
+        pitched_note(0, 1, 0, None),
+        pitched_note(0, 2, 99, Some(Effect::Note(NoteEffect::Advance(value(50))))),
+        pitched_note(0, 1, 99, None),
+      ],
+    }];
+    let output = convert(&song.snapshot(), TEMPLATE).unwrap();
+    let doc = Document::parse(&output).unwrap();
+    let notes: Vec<_> = doc
+      .descendants()
+      .filter(|node| node.has_tag_name("note"))
+      .map(|note| {
+        (
+          text(note, "position"),
+          text(note, "instrument"),
+          text(note, "note_off"),
+        )
+      })
+      .collect();
+    assert_eq!(
+      notes,
+      [
+        ("6", "42", "false"),
+        ("12", "42", "true"),
+        ("18", "7", "false"),
+        ("36", "7", "true"),
+        ("36", "42", "false")
+      ]
+    );
+  }
+
+  #[test]
+  fn disabled_and_independent_instruments_do_not_stop_each_other() {
+    let mut song = auto_stop_song(false);
+    song.patterns.head.tracks = vec![
+      Track {
+        notes: vec![pitched_note(0, 1, 99, None), pitched_note(0, 2, 99, None)],
+      },
+      Track {
+        notes: vec![pitched_note(1, 1, 99, None), None],
+      },
+    ];
+    let output = convert(&song.snapshot(), TEMPLATE).unwrap();
+    let doc = Document::parse(&output).unwrap();
+    let notes: Vec<_> = doc
+      .descendants()
+      .filter(|node| node.has_tag_name("note"))
+      .collect();
+    assert_eq!(notes.len(), 3);
+    assert!(notes.iter().all(|note| text(*note, "note_off") == "false"));
+  }
+
+  #[test]
+  fn auto_stop_tracks_two_instruments_and_ignores_a_nonmatching_note_off() {
+    let mut song = auto_stop_song(true);
+    let mut instruments = serde_json::to_value(song.state.instruments()).unwrap();
+    instruments["CustomMapped"][1]["mappings"] = serde_json::json!([
+      { "input_max": 37, "target_instrument": 2, "output_start": 0 },
+      { "input_min": 38, "target_instrument": 3, "output_start": 38 }
+    ]);
+    song.state = AppState::new_stub(
+      "Auto-stop".into(),
+      NonZeroU8::new(90).unwrap(),
+      serde_json::from_value(instruments).unwrap(),
+    );
+    song.patterns.head.num_rows = NonZero::new(3).unwrap();
+    song.patterns.head.tracks = vec![
+      Track {
+        notes: vec![
+          pitched_note(0, 1, 99, None),
+          pitched_note(0, 2, 0, None),
+          pitched_note(0, 2, 99, None),
+        ],
+      },
+      Track {
+        notes: vec![
+          pitched_note(1, 1, 99, None),
+          None,
+          pitched_note(1, 2, 99, None),
+        ],
+      },
+    ];
+    let template = TEMPLATE.replace(
+      "</instrumentList>",
+      "<instrument><id>8</id></instrument><instrument><id>9</id></instrument></instrumentList>",
+    );
+    let output = convert(&song.snapshot(), &template).unwrap();
+    let doc = Document::parse(&output).unwrap();
+    let notes: Vec<_> = doc
+      .descendants()
+      .filter(|node| node.has_tag_name("note"))
+      .map(|note| {
+        (
+          text(note, "position"),
+          text(note, "instrument"),
+          text(note, "note_off"),
+        )
+      })
+      .collect();
+    assert_eq!(
+      notes,
+      [
+        ("0", "42", "false"),
+        ("0", "8", "false"),
+        ("12", "7", "true"),
+        ("24", "42", "true"),
+        ("24", "7", "false"),
+        ("24", "8", "true"),
+        ("24", "9", "false")
+      ]
+    );
+  }
+
+  #[test]
+  fn auto_stop_follows_scheduled_time_across_pattern_and_tempo_boundaries() {
+    let mut song = auto_stop_song(true);
+    song.patterns.head.num_rows = NonZero::new(1).unwrap();
+    song.patterns.head.tracks = vec![Track {
+      notes: vec![pitched_note(0, 1, 99, None)],
+    }];
+    let mut second = song.patterns.head.clone();
+    second.title = "Next".into();
+    second.num_rows = NonZero::new(2).unwrap();
+    second.tracks = vec![
+      Track {
+        notes: vec![
+          pitched_note(0, 2, 99, Some(Effect::Note(NoteEffect::Advance(value(50))))),
+          None,
+        ],
+      },
+      Track {
+        notes: vec![effect(Effect::Song(SongEffect::SetTempo(value(20)))), None],
+      },
+    ];
+    song.patterns.push(second);
+    song.sequence.titles.push("Next".into());
+    song.sequence.end_of_song = 1;
+    let output = convert(&song.snapshot(), TEMPLATE).unwrap();
+    let doc = Document::parse(&output).unwrap();
+    let notes: Vec<_> = doc
+      .descendants()
+      .filter(|node| node.has_tag_name("note"))
+      .map(|note| {
+        (
+          text(note, "position"),
+          text(note, "instrument"),
+          text(note, "note_off"),
+        )
+      })
+      .collect();
+    assert_eq!(
+      notes,
+      [
+        ("0", "42", "false"),
+        ("8", "42", "true"),
+        ("8", "7", "false")
+      ]
+    );
+  }
+
+  #[test]
+  fn rejects_auto_stop_when_hydrogen_cannot_preserve_order_or_isolation() {
+    let mut song = auto_stop_song(true);
+    // Same-target stop and start cannot be ordered reliably in Hydrogen.
+    song.patterns.head.tracks = vec![Track {
+      notes: vec![pitched_note(0, 1, 99, None), pitched_note(0, 1, 99, None)],
+    }];
+    assert!(
+      format!("{:#}", convert(&song.snapshot(), TEMPLATE).unwrap_err())
+        .contains("indeterminate playback order")
+    );
+
+    // Distinct times may collapse to one Hydrogen tick.
+    song.patterns.head.rows_per_beat = NonZeroU8::new(100).unwrap();
+    song.patterns.head.tracks = vec![Track {
+      notes: vec![pitched_note(0, 1, 99, None), pitched_note(0, 2, 99, None)],
+    }];
+    assert!(
+      format!("{:#}", convert(&song.snapshot(), TEMPLATE).unwrap_err())
+        .contains("indeterminate playback order")
+    );
+    song.patterns.head.rows_per_beat = NonZeroU8::new(4).unwrap();
+
+    // Simultaneous notes on different targets still require an unrepresentable
+    // stop of the first note in the same tick as its start.
+    song.patterns.head.tracks = vec![
+      Track {
+        notes: vec![pitched_note(0, 1, 99, None)],
+      },
+      Track {
+        notes: vec![pitched_note(0, 2, 99, None)],
+      },
+    ];
+    assert!(
+      format!("{:#}", convert(&song.snapshot(), TEMPLATE).unwrap_err())
+        .contains("indeterminate playback order")
+    );
+
+    // A Hydrogen note-off releases every sounding note on its instrument.
+    song.patterns.head.tracks = vec![
+      Track {
+        notes: vec![pitched_note(0, 2, 99, None), pitched_note(0, 1, 99, None)],
+      },
+      Track {
+        notes: vec![pitched_note(1, 1, 99, None)],
+      },
+    ];
+    assert!(
+      format!("{:#}", convert(&song.snapshot(), TEMPLATE).unwrap_err())
+        .contains("also stop other notes")
+    );
+
+    // A nonmatching pitch on the same target would also silence the tracked note.
+    song.patterns.head.tracks = vec![Track {
+      notes: vec![pitched_note(0, 0, 99, None), pitched_note(0, 1, 0, None)],
+    }];
+    assert!(
+      format!("{:#}", convert(&song.snapshot(), TEMPLATE).unwrap_err())
+        .contains("also stop other notes")
+    );
   }
 
   #[test]

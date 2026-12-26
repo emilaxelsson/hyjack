@@ -380,7 +380,8 @@ Tracking is independent for each Hyjack instrument. An explicit note-off clears
 the tracked note if it matches. When false, Hyjack does not automatically stop it.
 Hydrogen's own auto-stop only works within one Hydrogen instrument: without Hyjack
 stopping the previous note, it keeps sounding unless the new note maps to the
-same Hydrogen instrument.
+same Hydrogen instrument. Hydrogen export inserts note-off events for these stops,
+including across pattern occurrences.
 
 Invalid mappings are rejected when loading the song. Playback, note preview, and
 Hydrogen export report an error for an unmapped pitch or missing custom instrument;
@@ -449,3 +450,10 @@ About the conversion:
   * Notes advanced before the start of the song are placed at the start, as in Hyjack playback.
   * Notes due at or beyond the end are placed at the last tick.
   * Velocity-zero notes become Hydrogen note-off events.
+  * Custom auto-stop inserts the same note-off events for the previous mapped
+    instrument and pitch. Hydrogen note-offs release all notes on that instrument,
+    and Hydrogen does not guarantee the order of events at the same tick.
+    Export reports an error when these limitations could stop another note or make
+    an auto-stop's ordering ambiguous, including same-instrument retriggers.
+    As note lengths are not known to Hyjack, potentially sounding notes are
+    conservatively considered active until their matching note-off.

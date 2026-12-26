@@ -178,4 +178,6 @@ errors. Neither the mappings nor their configuration are exposed in the TUI.
   enabled and disabled instruments, JSON validation and round trips, mapped targets,
   explicit note-offs, lifecycle changes, and preview. Build, formatting, Clippy,
   and tests passed.
-- Step 9: Pending — preserve auto-stop behavior in Hydrogen export.
+- Step 9: Complete — export auto-stop note-offs across pattern occurrences, reject
+  Hydrogen ordering and note-isolation limitations, and preserve output on failure.
+  Build, formatting, Clippy, and tests passed.

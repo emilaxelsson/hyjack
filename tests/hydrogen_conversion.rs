@@ -227,6 +227,40 @@ fn failed_custom_mapping_export_reports_context_and_preserves_output() {
 }
 
 #[test]
+fn unrepresentable_auto_stop_preserves_existing_output() {
+  let directory = tempfile::tempdir().unwrap();
+  let input = directory.path().join("input.json");
+  let destination = directory.path().join("output.h2song");
+  let mut song: serde_json::Value = serde_json::from_str(include_str!("test.json")).unwrap();
+  song["instruments"] = serde_json::json!({
+    "CustomMapped": [{
+      "name": "Kit",
+      "velocity_boundaries": [],
+      "auto_stop_note": true,
+      "mappings": [{ "target_instrument": 0, "output_start": 0 }]
+    }]
+  });
+  let first = serde_json::json!({
+    "octave": 3, "semitone": 0, "instrument": 0, "velocity": 75, "effect": null
+  });
+  song["patterns"][0]["tracks"] = serde_json::json!([{ "notes": [first, first] }]);
+  song["sequence"]["end_of_song"] = 0.into();
+  fs::write(&input, song.to_string()).unwrap();
+  fs::write(&destination, "original output").unwrap();
+  let output = Command::new(env!("CARGO_BIN_EXE_hyjack-to-hydrogen"))
+    .arg(&input)
+    .arg("-t")
+    .arg(EXAMPLE_TEMPLATE)
+    .arg("-o")
+    .arg(&destination)
+    .output()
+    .unwrap();
+  assert!(!output.status.success());
+  assert!(String::from_utf8_lossy(&output.stderr).contains("indeterminate playback order"));
+  assert_eq!(fs::read_to_string(destination).unwrap(), "original output");
+}
+
+#[test]
 fn failed_output_replacement_cleans_up_temporary_file() {
   let directory = tempfile::tempdir().unwrap();
   let destination = directory.path().join("output.h2song");
