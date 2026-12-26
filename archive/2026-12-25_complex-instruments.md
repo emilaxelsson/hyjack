@@ -56,6 +56,31 @@ Allow instruments to map different pitches to different target MIDI instruments.
      unchanged direct mapping, playback and preview including note-off and program caching,
      and Hydrogen export including missing targets and failure-safe output.
    - Run `cargo build`, `cargo +nightly fmt`, `cargo clippy`, and `cargo test`.
+6. **Add the custom-instrument auto-stop flag.**
+   - Add a required Boolean `auto_stop_note` to each custom-mapped instrument;
+     leave direct-mapped instruments unchanged.
+7. **Stop the previous note during playback and preview.**
+   - For an enabled instrument, track its previous sounding note and send its
+     note-off before each new note, including preview notes. Use the previous
+     note's resolved target program and pitch, even when the new note maps to a
+     different Hydrogen instrument. Keep tracking independent per Hyjack
+     instrument and account for explicit note-offs and playback lifecycle changes.
+   - Hydrogen's auto-stop note feature only works within a single instrument. If
+     Hyjack does not stop the previous note, it will keep sounding unless the new
+     note happens to map to the same Hydrogen instrument as the previous one.
+8. **Document and verify auto-stop.**
+   - Document the flag and its playback and preview behavior in the
+     README's custom mapping documentation. Explain that Hydrogen's auto-stop
+     only works within a single Hydrogen instrument: without Hyjack stopping the
+     previous note, it keeps sounding unless the new note maps to that same
+     Hydrogen instrument.
+   - Add focused tests for required JSON fields and round trips, enabled and
+     disabled instruments, different and identical mapped targets, independent
+     instruments, explicit note-offs, playback lifecycle changes, and preview.
+     Verify the previous note-off precedes the new note-on.
+   - Run `cargo build`, `cargo +nightly fmt`, `cargo clippy`, and `cargo test`.
+
+
 
 ## JSON representation and resolution rules
 
@@ -70,6 +95,7 @@ instrument indices:
       {
         "name": "Drum kit",
         "velocity_boundaries": [],
+        "auto_stop_note": false,
         "mappings": [
           { "input_max": 35, "target_instrument": 0, "output_start": 36 },
           { "input_min": 36, "input_max": 71, "target_instrument": 1, "output_start": 36 }
@@ -78,6 +104,7 @@ instrument indices:
       {
         "name": "Layered instrument",
         "velocity_boundaries": [0.2, 0.4, 0.8],
+        "auto_stop_note": false,
         "mappings": [
           { "target_instrument": 2, "output_start": 0 }
         ]
@@ -106,6 +133,7 @@ that program as the template instrument's list position. The existing direct-map
 behavior, including unknown indices, remains unchanged.
 
 `name` and `velocity_boundaries` have the same meanings as for `DirectMapped`.
+Each custom instrument requires a Boolean `auto_stop_note`.
 Custom velocity boundaries must be strictly increasing numbers between 0.0 and 1.0.
 Empty boundaries select full velocity resolution; nonempty boundaries select the
 existing layered velocity behavior and require exactly one mapping interval.
@@ -126,3 +154,6 @@ errors. Neither the mappings nor their configuration are exposed in the TUI.
 - Step 5: Complete — documented custom mappings and verified the existing coverage,
   adding an editor-level test for mixed velocity behavior. Build, formatting, Clippy,
   and tests passed.
+- Step 6: Pending — add the custom-instrument auto-stop flag.
+- Step 7: Pending — stop previous notes during playback and preview.
+- Step 8: Pending — document and verify auto-stop behavior.
