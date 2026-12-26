@@ -156,5 +156,7 @@ errors. Neither the mappings nor their configuration are exposed in the TUI.
   and tests passed.
 - Step 6: Complete — added the required custom-instrument auto-stop flag and JSON
   validation and round-trip tests. Build, formatting, Clippy, and tests passed.
-- Step 7: Pending — stop previous notes during playback and preview.
+- Step 7: Complete — stop previous notes during playback and preview, retaining
+  per-instrument tracking across seeks and stop/start transitions and handling
+  explicit note-offs. Build, formatting, Clippy, and tests passed.
 - Step 8: Pending — document and verify auto-stop behavior.

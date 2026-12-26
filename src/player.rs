@@ -98,7 +98,7 @@ pub fn select_midi_sink() -> Result<Box<dyn MidiSink>> {
   Ok(Box::new(SystemMidiSink(connection)))
 }
 
-pub struct Playback {
+struct Playback {
   start_at: Instant,
   start_time: i128,
   next_row_at: Instant,
@@ -112,7 +112,6 @@ pub struct Playback {
   /// `Reverse` puts the earliest event first, including early notes from a
   /// subsequent loop. After dispatch, the next occurrence is inserted.
   pending_notes: BinaryHeap<Reverse<ScheduledNote>>,
-  last_program: Option<u8>,
 }
 
 struct TimelineRow {
@@ -159,6 +158,7 @@ struct Timeline {
 pub struct Player {
   state: PlayerState,
   playback: Option<Playback>,
+  output: NoteOutput,
 }
 
 impl Player {
@@ -171,14 +171,12 @@ impl Player {
   }
 
   pub fn emit_note_on(
-    &self,
+    &mut self,
     instruments: &Instruments,
     note: &Note,
     midi: &mut dyn MidiSink,
   ) -> Result<()> {
-    let (program, message) = note_message(instruments, note)?;
-    midi.send(&[MIDI_PROGRAM_CHANGE | MIDI_CHANNEL, program])?;
-    midi.send(&message)
+    self.output.play_note(instruments, note, midi, true)
   }
 
   /// Start at the editor position, or at the beginning if the focus is in the pool.
@@ -195,7 +193,14 @@ impl Player {
       self.state.restart();
     }
 
-    self.playback = Some(Playback::start(song, &mut self.state, midi, now)?);
+    self.output.last_program = None;
+    self.playback = Some(Playback::start(
+      song,
+      &mut self.state,
+      &mut self.output,
+      midi,
+      now,
+    )?);
     Ok(())
   }
 
@@ -208,7 +213,7 @@ impl Player {
       .playback
       .as_mut()
       .ok_or_else(|| anyhow::anyhow!("Player is not running"))?
-      .tick(song, &mut self.state, midi, now)
+      .tick(song, &mut self.state, &mut self.output, midi, now)
   }
 
   pub fn stop(&mut self) {
@@ -250,7 +255,7 @@ impl Player {
   /// Rebase the active timeline after a cursor jump; stopped players need no schedule.
   fn reschedule(&mut self, song: &AppState, midi: &mut dyn MidiSink, now: Instant) -> Result<()> {
     if let Some(playback) = &mut self.playback {
-      playback.seek(song, &mut self.state, midi, now)?;
+      playback.seek(song, &mut self.state, &mut self.output, midi, now)?;
     }
     Ok(())
   }
@@ -264,9 +269,10 @@ impl Player {
 }
 
 impl Playback {
-  pub fn start(
+  fn start(
     song: &AppState,
     player: &mut PlayerState,
+    output: &mut NoteOutput,
     midi: &mut dyn MidiSink,
     now: Instant,
   ) -> Result<Self> {
@@ -280,9 +286,8 @@ impl Playback {
       // The call to `seek` below may make this true
       initial_wrap: false,
       pending_notes: BinaryHeap::new(),
-      last_program: None,
     };
-    playback.seek(song, player, midi, now)?;
+    playback.seek(song, player, output, midi, now)?;
     Ok(playback)
   }
 
@@ -292,6 +297,7 @@ impl Playback {
     &mut self,
     song: &AppState,
     player: &mut PlayerState,
+    output: &mut NoteOutput,
     midi: &mut dyn MidiSink,
     now: Instant,
   ) -> Result<()> {
@@ -310,7 +316,7 @@ impl Playback {
     }
 
     // The MIDI device retains its current program across a seek.
-    self.tick(song, player, midi, now)
+    self.tick(song, player, output, midi, now)
   }
 
   /// Returns the first scheduled occurrence of a note after a seek, or `None`
@@ -340,16 +346,17 @@ impl Playback {
     Some(scheduled)
   }
 
-  pub fn next_deadline(&self) -> Instant {
+  fn next_deadline(&self) -> Instant {
     self
       .note_deadline()
       .map_or(self.next_row_at, |note_at| self.next_row_at.min(note_at))
   }
 
-  pub fn tick(
+  fn tick(
     &mut self,
     song: &AppState,
     player: &mut PlayerState,
+    output: &mut NoteOutput,
     midi: &mut dyn MidiSink,
     now: Instant,
   ) -> Result<()> {
@@ -383,7 +390,7 @@ impl Playback {
         let event_index = scheduled.event_index;
         let next_cycle = scheduled.cycle + 1;
         let repeats = self.timeline.in_loop(event.sequence_index);
-        self.play_note(song.instruments(), note, midi)?;
+        output.play_note(song.instruments(), note, midi, false)?;
         self.pending_notes.pop();
         if repeats {
           self
@@ -433,20 +440,61 @@ impl Playback {
       self.start_at + Duration::new(seconds, subsec_nanos)
     })
   }
+}
+
+struct NoteOutput {
+  last_program: Option<u8>,
+  sounding: [Option<(u8, u8)>; 256],
+}
+
+impl Default for NoteOutput {
+  fn default() -> Self {
+    Self {
+      last_program: None,
+      sounding: [None; 256],
+    }
+  }
+}
+
+impl NoteOutput {
+  fn select_program(&mut self, program: u8, midi: &mut dyn MidiSink, force: bool) -> Result<()> {
+    if force || self.last_program != Some(program) {
+      midi.send(&[MIDI_PROGRAM_CHANGE | MIDI_CHANNEL, program])?;
+      self.last_program = Some(program);
+    }
+    Ok(())
+  }
 
   fn play_note(
     &mut self,
     instruments: &Instruments,
     note: &Note,
     midi: &mut dyn MidiSink,
+    preview: bool,
   ) -> Result<()> {
     let (program, message) = note_message(instruments, note)?;
-    if self.last_program != Some(program) {
-      midi.send(&[MIDI_PROGRAM_CHANGE | MIDI_CHANNEL, program])?;
-      self.last_program = Some(program);
+    let index = usize::from(note.instrument.0);
+    let auto_stop = instruments.auto_stop_note(note.instrument);
+    let is_note_on = message[0] == (MIDI_NOTE_ON | MIDI_CHANNEL);
+    if auto_stop
+      && is_note_on
+      && let Some((previous_program, previous_pitch)) = self.sounding[index]
+    {
+      self.select_program(previous_program, midi, false)?;
+      midi.send(&[MIDI_NOTE_OFF | MIDI_CHANNEL, previous_pitch, 0])?;
+      self.sounding[index] = None;
     }
 
-    midi.send(&message)
+    self.select_program(program, midi, preview)?;
+    midi.send(&message)?;
+    if auto_stop {
+      if is_note_on {
+        self.sounding[index] = Some((program, message[1]));
+      } else if self.sounding[index] == Some((program, message[1])) {
+        self.sounding[index] = None;
+      }
+    }
+    Ok(())
   }
 }
 
@@ -1636,7 +1684,14 @@ mod tests {
     };
     let mut midi = RecordingMidiSink(Vec::new());
 
-    Playback::start(&state, &mut player_state, &mut midi, Instant::now()).unwrap();
+    Playback::start(
+      &state,
+      &mut player_state,
+      &mut NoteOutput::default(),
+      &mut midi,
+      Instant::now(),
+    )
+    .unwrap();
 
     assert_eq!(
       midi.0,
@@ -1661,7 +1716,14 @@ mod tests {
     };
     let mut midi = RecordingMidiSink(Vec::new());
 
-    Playback::start(&state, &mut player_state, &mut midi, Instant::now()).unwrap();
+    Playback::start(
+      &state,
+      &mut player_state,
+      &mut NoteOutput::default(),
+      &mut midi,
+      Instant::now(),
+    )
+    .unwrap();
 
     assert!(midi.0.is_empty());
   }
@@ -1678,7 +1740,13 @@ mod tests {
     let mut midi = RecordingMidiSink(Vec::new());
 
     assert!(matches!(
-      Playback::start(&state, &mut player_state, &mut midi, Instant::now()),
+      Playback::start(
+        &state,
+        &mut player_state,
+        &mut NoteOutput::default(),
+        &mut midi,
+        Instant::now()
+      ),
       Err(error) if error.to_string() == "Pattern not found: Missing pattern"
     ));
   }
@@ -1823,7 +1891,7 @@ mod tests {
   #[test]
   fn emits_a_program_change_and_note_on_without_a_note_off() {
     let mut midi = RecordingMidiSink(Vec::new());
-    let player = Player::default();
+    let mut player = Player::default();
     let note = Note {
       octave: Octave(3),
       semitone: Semitone(4),
@@ -1845,7 +1913,7 @@ mod tests {
   #[test]
   fn selects_instrument_before_emitting_note_off() {
     let mut midi = RecordingMidiSink(Vec::new());
-    let player = Player::default();
+    let mut player = Player::default();
     let mut note = test_note(None);
     note.velocity = Velocity(0);
 
@@ -1884,11 +1952,157 @@ mod tests {
     .unwrap()
   }
 
+  fn auto_stop_instruments() -> Instruments {
+    let mut json = serde_json::to_value(custom_instruments()).unwrap();
+    json["CustomMapped"][0]["auto_stop_note"] = true.into();
+    json["CustomMapped"][1]["auto_stop_note"] = true.into();
+    serde_json::from_value(json).unwrap()
+  }
+
+  #[test]
+  fn auto_stop_preview_tracks_each_instrument_and_explicit_note_offs() {
+    let instruments = auto_stop_instruments();
+    let mut midi = RecordingMidiSink(Vec::new());
+    let mut player = Player::default();
+    let mut note = test_note(None);
+
+    player.emit_note_on(&instruments, &note, &mut midi).unwrap();
+    note.instrument = InstrumentIndex(1);
+    player.emit_note_on(&instruments, &note, &mut midi).unwrap();
+    note.instrument = InstrumentIndex(0);
+    note.semitone = Semitone(1);
+    player.emit_note_on(&instruments, &note, &mut midi).unwrap();
+    assert_eq!(
+      midi.0,
+      vec![
+        vec![MIDI_PROGRAM_CHANGE, 5],
+        vec![MIDI_NOTE_ON, 60, 64],
+        vec![MIDI_PROGRAM_CHANGE, 7],
+        vec![MIDI_NOTE_ON, 80, 64],
+        vec![MIDI_PROGRAM_CHANGE, 5],
+        vec![MIDI_NOTE_OFF, 60, 0],
+        vec![MIDI_PROGRAM_CHANGE, 7],
+        vec![MIDI_NOTE_ON, 72, 64],
+      ]
+    );
+
+    // A note-off for a different pitch must not forget the sounding note.
+    midi.0.clear();
+    note.semitone = Semitone(0);
+    note.velocity = Velocity(0);
+    player.emit_note_on(&instruments, &note, &mut midi).unwrap();
+    note.semitone = Semitone(1);
+    note.velocity = Velocity(50);
+    player.emit_note_on(&instruments, &note, &mut midi).unwrap();
+    assert_eq!(
+      midi.0,
+      vec![
+        vec![MIDI_PROGRAM_CHANGE, 5],
+        vec![MIDI_NOTE_OFF, 60, 0],
+        vec![MIDI_PROGRAM_CHANGE, 7],
+        vec![MIDI_NOTE_OFF, 72, 0],
+        vec![MIDI_PROGRAM_CHANGE, 7],
+        vec![MIDI_NOTE_ON, 72, 64],
+      ]
+    );
+
+    // A matching note-off clears only its own instrument.
+    midi.0.clear();
+    note.velocity = Velocity(0);
+    player.emit_note_on(&instruments, &note, &mut midi).unwrap();
+    note.velocity = Velocity(50);
+    player.emit_note_on(&instruments, &note, &mut midi).unwrap();
+    note.instrument = InstrumentIndex(1);
+    note.semitone = Semitone(0);
+    player.emit_note_on(&instruments, &note, &mut midi).unwrap();
+    assert_eq!(
+      midi.0,
+      vec![
+        vec![MIDI_PROGRAM_CHANGE, 7],
+        vec![MIDI_NOTE_OFF, 72, 0],
+        vec![MIDI_PROGRAM_CHANGE, 7],
+        vec![MIDI_NOTE_ON, 72, 64],
+        vec![MIDI_NOTE_OFF, 80, 0],
+        vec![MIDI_PROGRAM_CHANGE, 7],
+        vec![MIDI_NOTE_ON, 80, 64],
+      ]
+    );
+  }
+
+  #[test]
+  fn auto_stop_playback_tracks_notes_across_seek_stop_and_preview() {
+    let mut state = song_with_distinct_patterns();
+    *state.test_instruments_mut() = auto_stop_instruments();
+    state.test_sequence_mut().end_of_song = 1;
+    state.test_patterns_mut()[0].tracks[0].notes[0] = Some(pitched_note(0, 0, None));
+    state.test_patterns_mut()[1].tracks[0].notes[0] = Some(pitched_note(1, 0, None));
+    let now = Instant::now();
+    let mut midi = RecordingMidiSink(Vec::new());
+    let mut player = Player::default();
+
+    player.start(&state, &mut midi, now).unwrap();
+    player.next_pattern(&state, &mut midi, now).unwrap();
+    player.stop();
+    let note = test_note(None);
+    player
+      .emit_note_on(state.instruments(), &note, &mut midi)
+      .unwrap();
+    player.start(&state, &mut midi, now).unwrap();
+    assert_eq!(
+      midi.0,
+      vec![
+        vec![MIDI_PROGRAM_CHANGE, 5],
+        vec![MIDI_NOTE_ON, 60, 64],
+        vec![MIDI_NOTE_OFF, 60, 0],
+        vec![MIDI_PROGRAM_CHANGE, 7],
+        vec![MIDI_NOTE_ON, 72, 64],
+        vec![MIDI_NOTE_OFF, 72, 0],
+        vec![MIDI_PROGRAM_CHANGE, 5],
+        vec![MIDI_NOTE_ON, 60, 64],
+        vec![MIDI_PROGRAM_CHANGE, 5],
+        vec![MIDI_NOTE_OFF, 60, 0],
+        vec![MIDI_NOTE_ON, 60, 64],
+      ]
+    );
+  }
+
+  #[test]
+  fn auto_stop_on_loop_and_unmapped_notes_preserves_sounding_note() {
+    let mut state = minimal_song();
+    *state.test_instruments_mut() = auto_stop_instruments();
+    state.test_patterns_mut()[0].tracks = vec![Track {
+      notes: vec![Some(pitched_note(0, 0, None))],
+    }];
+    let now = Instant::now();
+    let mut midi = RecordingMidiSink(Vec::new());
+    let mut player = Player::default();
+    player.start(&state, &mut midi, now).unwrap();
+    let mut unmapped = test_note(None);
+    unmapped.semitone = Semitone(2);
+    assert!(
+      player
+        .emit_note_on(state.instruments(), &unmapped, &mut midi)
+        .is_err()
+    );
+    player
+      .tick(&state, &mut midi, now + Duration::from_millis(125))
+      .unwrap();
+    assert_eq!(
+      midi.0,
+      vec![
+        vec![MIDI_PROGRAM_CHANGE, 5],
+        vec![MIDI_NOTE_ON, 60, 64],
+        vec![MIDI_NOTE_OFF, 60, 0],
+        vec![MIDI_NOTE_ON, 60, 64],
+      ]
+    );
+  }
+
   #[test]
   fn preview_resolves_note_on_and_off_and_reports_missing_mappings() {
     let instruments = custom_instruments();
     let mut midi = RecordingMidiSink(Vec::new());
-    let player = Player::default();
+    let mut player = Player::default();
     let mut note = test_note(None);
 
     player.emit_note_on(&instruments, &note, &mut midi).unwrap();
@@ -2028,7 +2242,9 @@ mod tests {
     };
     let now = Instant::now();
     let mut midi = RecordingMidiSink(Vec::new());
-    let mut playback = Playback::start(&state, &mut player_state, &mut midi, now).unwrap();
+    let mut output = NoteOutput::default();
+    let mut playback =
+      Playback::start(&state, &mut player_state, &mut output, &mut midi, now).unwrap();
 
     assert_eq!(
       midi.0,
@@ -2042,7 +2258,13 @@ mod tests {
 
     let next_deadline = playback.next_deadline();
     playback
-      .tick(&state, &mut player_state, &mut midi, next_deadline)
+      .tick(
+        &state,
+        &mut player_state,
+        &mut output,
+        &mut midi,
+        next_deadline,
+      )
       .unwrap();
     assert_eq!(midi.0.len(), 4);
   }
@@ -2057,7 +2279,9 @@ mod tests {
       ..Default::default()
     };
     let mut midi = RecordingMidiSink(Vec::new());
-    let mut playback = Playback::start(&state, &mut player_state, &mut midi, now).unwrap();
+    let mut output = NoteOutput::default();
+    let mut playback =
+      Playback::start(&state, &mut player_state, &mut output, &mut midi, now).unwrap();
 
     assert_eq!(player_state.time, Duration::from_millis(1_050));
     assert_eq!(playback.next_deadline(), now + Duration::from_millis(50));
@@ -2066,6 +2290,7 @@ mod tests {
       .tick(
         &state,
         &mut player_state,
+        &mut output,
         &mut midi,
         now + Duration::from_millis(250),
       )
@@ -2141,13 +2366,16 @@ mod tests {
     };
     let now = Instant::now();
     let mut midi = RecordingMidiSink(Vec::new());
-    let mut playback = Playback::start(&state, &mut player_state, &mut midi, now).unwrap();
+    let mut output = NoteOutput::default();
+    let mut playback =
+      Playback::start(&state, &mut player_state, &mut output, &mut midi, now).unwrap();
 
     assert_eq!(player_state.time, Duration::from_millis(1_750));
     playback
       .tick(
         &state,
         &mut player_state,
+        &mut output,
         &mut midi,
         now + Duration::from_millis(50),
       )
@@ -2173,12 +2401,15 @@ mod tests {
     };
     let now = Instant::now();
     let mut midi = RecordingMidiSink(Vec::new());
-    let mut playback = Playback::start(&state, &mut player_state, &mut midi, now).unwrap();
+    let mut output = NoteOutput::default();
+    let mut playback =
+      Playback::start(&state, &mut player_state, &mut output, &mut midi, now).unwrap();
 
     playback
       .tick(
         &state,
         &mut player_state,
+        &mut output,
         &mut midi,
         now + Duration::from_millis(125),
       )

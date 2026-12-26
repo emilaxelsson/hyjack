@@ -314,7 +314,7 @@ fn handle_edit_sequence_event(
 fn handle_edit_pattern_event(
   state: &mut AppState,
   pattern_scroll_state: &mut ScrollViewState,
-  player: &Player,
+  player: &mut Player,
   midi: &mut dyn MidiSink,
   key: event::KeyEvent,
 ) -> Result<HandleEventResult> {
@@ -582,7 +582,7 @@ mod tests {
   use ratatui::backend::TestBackend;
 
   use super::*;
-  use crate::player::{MIDI_NOTE_ON, MIDI_PROGRAM_CHANGE, SilentMidiSink};
+  use crate::player::{MIDI_NOTE_OFF, MIDI_NOTE_ON, MIDI_PROGRAM_CHANGE, SilentMidiSink};
   use crate::state::edit::{Command, SlotEdit, SlotTarget};
   use crate::state::instruments::{InstrumentMetadata, InstrumentName, Instruments};
   use crate::state::minimal_song;
@@ -626,7 +626,7 @@ mod tests {
     handle_edit_pattern_event(
       state,
       &mut ScrollViewState::default(),
-      &Player::default(),
+      &mut Player::default(),
       &mut SilentMidiSink,
       key,
     )
@@ -1863,7 +1863,7 @@ mod tests {
   fn navigation_handlers_request_their_viewport_to_sync() {
     let mut state = test_state();
     let mut pattern_scroll_state = ScrollViewState::default();
-    let player = Player::default();
+    let mut player = Player::default();
     let mut midi = SilentMidiSink;
     let viewports = Viewports {
       sequence_height: 1,
@@ -1873,7 +1873,7 @@ mod tests {
     let result = handle_edit_pattern_event(
       &mut state,
       &mut pattern_scroll_state,
-      &player,
+      &mut player,
       &mut midi,
       KeyEvent::from(KeyCode::Down),
     )
@@ -2064,7 +2064,7 @@ mod tests {
     let result = handle_edit_pattern_event(
       &mut state,
       &mut pattern_scroll_state,
-      &Player::default(),
+      &mut Player::default(),
       &mut SilentMidiSink,
       KeyEvent::new(KeyCode::Insert, KeyModifiers::CONTROL),
     )
@@ -2080,7 +2080,7 @@ mod tests {
   fn pattern_panel_smoke_test() {
     let mut state = minimal_song();
     let mut pattern_scroll_state = ScrollViewState::default();
-    let player = Player::default();
+    let mut player = Player::default();
     let mut midi = SilentMidiSink;
 
     for key in [
@@ -2125,7 +2125,7 @@ mod tests {
       let result = handle_edit_pattern_event(
         &mut state,
         &mut pattern_scroll_state,
-        &player,
+        &mut player,
         &mut midi,
         key,
       )
@@ -2139,7 +2139,7 @@ mod tests {
         let result = handle_edit_pattern_event(
           &mut state,
           &mut pattern_scroll_state,
-          &player,
+          &mut player,
           &mut midi,
           KeyEvent::from(KeyCode::Char(digit)),
         )
@@ -2207,7 +2207,7 @@ mod tests {
     (start_index, start_row, start_offset): (usize, usize, u16),
     (expected_index, expected_offset): (usize, u16),
   ) {
-    let player = Player::default();
+    let mut player = Player::default();
     let viewports = Viewports {
       sequence_height: 2,
       pattern_size: Size::new(40, 2),
@@ -2228,7 +2228,7 @@ mod tests {
     let result = handle_edit_pattern_event(
       &mut state,
       &mut pattern_scroll_state,
-      &player,
+      &mut player,
       &mut SilentMidiSink,
       key,
     )
@@ -2331,13 +2331,13 @@ mod tests {
     state.focus.track_index = stored_tracks - 1;
     state.focus.track_column = TrackColumn::Note;
     let mut pattern_scroll_state = ScrollViewState::default();
-    let player = Player::default();
+    let mut player = Player::default();
     let mut midi = SilentMidiSink;
 
     handle_edit_pattern_event(
       &mut state,
       &mut pattern_scroll_state,
-      &player,
+      &mut player,
       &mut midi,
       KeyEvent::from(KeyCode::Tab),
     )
@@ -2351,7 +2351,7 @@ mod tests {
     handle_edit_pattern_event(
       &mut state,
       &mut pattern_scroll_state,
-      &player,
+      &mut player,
       &mut midi,
       KeyEvent::from(KeyCode::Right),
     )
@@ -2365,7 +2365,7 @@ mod tests {
   fn delete_removes_the_focused_note() {
     let mut state = test_state();
     let mut pattern_scroll_state = ScrollViewState::default();
-    let player = Player::default();
+    let mut player = Player::default();
     let mut midi = SilentMidiSink;
     let note = state.editor_settings.make_note(Semitone(0));
     state.set_focused_note(note);
@@ -2373,7 +2373,7 @@ mod tests {
     handle_edit_pattern_event(
       &mut state,
       &mut pattern_scroll_state,
-      &player,
+      &mut player,
       &mut midi,
       KeyEvent::from(KeyCode::Delete),
     )
@@ -2394,7 +2394,7 @@ mod tests {
     let original = state.get_current_pattern().get_note(0, 0).unwrap();
     let mut midi = RecordingMidiSink(Vec::new());
     let mut scroll = ScrollViewState::default();
-    let player = Player::default();
+    let mut player = Player::default();
 
     for (key, expected) in [
       ('T', tempo(0)),
@@ -2413,7 +2413,7 @@ mod tests {
       let result = handle_edit_pattern_event(
         &mut state,
         &mut scroll,
-        &player,
+        &mut player,
         &mut midi,
         KeyEvent::from(KeyCode::Char(key)),
       )
@@ -2432,7 +2432,7 @@ mod tests {
     let result = handle_edit_pattern_event(
       &mut state,
       &mut scroll,
-      &player,
+      &mut player,
       &mut midi,
       KeyEvent::from(KeyCode::Char('.')),
     )
@@ -2683,12 +2683,12 @@ mod tests {
     state.focus.track_column = TrackColumn::Effect;
     let mut midi = RecordingMidiSink(Vec::new());
     let mut scroll = ScrollViewState::default();
-    let player = Player::default();
+    let mut player = Player::default();
     for ch in ['1', '.'] {
       handle_edit_pattern_event(
         &mut state,
         &mut scroll,
-        &player,
+        &mut player,
         &mut midi,
         KeyEvent::from(KeyCode::Char(ch)),
       )
@@ -2701,7 +2701,7 @@ mod tests {
     handle_edit_pattern_event(
       &mut state,
       &mut scroll,
-      &player,
+      &mut player,
       &mut midi,
       KeyEvent::from(KeyCode::Delete),
     )
@@ -2741,7 +2741,7 @@ mod tests {
         let result = handle_edit_pattern_event(
           &mut state,
           &mut ScrollViewState::default(),
-          &Player::default(),
+          &mut Player::default(),
           &mut midi,
           KeyEvent::from(KeyCode::Char(ch)),
         )
@@ -2767,12 +2767,12 @@ mod tests {
     state.focus.track_column = TrackColumn::Effect;
     let mut scroll = ScrollViewState::default();
     let mut midi = RecordingMidiSink(Vec::new());
-    let player = Player::default();
+    let mut player = Player::default();
     for ch in ['d', '3', '0'] {
       handle_edit_pattern_event(
         &mut state,
         &mut scroll,
-        &player,
+        &mut player,
         &mut midi,
         KeyEvent::from(KeyCode::Char(ch)),
       )
@@ -2796,7 +2796,7 @@ mod tests {
     handle_edit_pattern_event(
       &mut state,
       &mut scroll,
-      &player,
+      &mut player,
       &mut midi,
       KeyEvent::from(KeyCode::Char('a')),
     )
@@ -2817,7 +2817,7 @@ mod tests {
       handle_edit_pattern_event(
         &mut state,
         &mut scroll,
-        &Player::default(),
+        &mut Player::default(),
         &mut SilentMidiSink,
         KeyEvent::from(KeyCode::Char(ch)),
       )
@@ -2894,7 +2894,7 @@ mod tests {
   fn inserting_a_note_emits_its_midi_note_on() {
     let mut state = test_state();
     let mut pattern_scroll_state = ScrollViewState::default();
-    let player = Player::default();
+    let mut player = Player::default();
     let mut midi = RecordingMidiSink(Vec::new());
     let row_index = state.focus.row_index;
     let track_index = state.focus.track_index;
@@ -2903,7 +2903,7 @@ mod tests {
     handle_edit_pattern_event(
       &mut state,
       &mut pattern_scroll_state,
-      &player,
+      &mut player,
       &mut midi,
       KeyEvent::from(KeyCode::Char('a')),
     )
@@ -2938,7 +2938,7 @@ mod tests {
     handle_edit_pattern_event(
       &mut state,
       &mut ScrollViewState::default(),
-      &Player::default(),
+      &mut Player::default(),
       &mut midi,
       KeyEvent::from(KeyCode::Char('a')),
     )
@@ -2975,12 +2975,12 @@ mod tests {
     .unwrap();
     let mut midi = RecordingMidiSink(Vec::new());
     let mut scroll = ScrollViewState::default();
-    let player = Player::default();
+    let mut player = Player::default();
 
     handle_edit_pattern_event(
       &mut state,
       &mut scroll,
-      &player,
+      &mut player,
       &mut midi,
       KeyEvent::from(KeyCode::Char('a')),
     )
@@ -2995,7 +2995,7 @@ mod tests {
     let error = handle_edit_pattern_event(
       &mut state,
       &mut scroll,
-      &player,
+      &mut player,
       &mut midi,
       KeyEvent::from(KeyCode::Char('w')),
     )
@@ -3006,6 +3006,49 @@ mod tests {
     assert_eq!(
       state.get_current_pattern().get_note(0, 0).unwrap().semitone,
       Semitone(0)
+    );
+  }
+
+  #[test]
+  fn inserting_notes_auto_stops_the_previous_preview() {
+    let mut state = minimal_song();
+    *state.test_instruments_mut() = serde_json::from_value(serde_json::json!({
+      "CustomMapped": [{
+        "name": "Split",
+        "velocity_boundaries": [],
+        "auto_stop_note": true,
+        "mappings": [
+          {"input_min": 36, "input_max": 36, "target_instrument": 5, "output_start": 60},
+          {"input_min": 37, "input_max": 37, "target_instrument": 7, "output_start": 72}
+        ]
+      }]
+    }))
+    .unwrap();
+    let mut player = Player::default();
+    let mut midi = RecordingMidiSink(Vec::new());
+    let mut scroll = ScrollViewState::default();
+    let velocity = state.editor_settings.make_note(Semitone(0)).midi_velocity();
+
+    for key in ['a', 'w'] {
+      handle_edit_pattern_event(
+        &mut state,
+        &mut scroll,
+        &mut player,
+        &mut midi,
+        KeyEvent::from(KeyCode::Char(key)),
+      )
+      .unwrap();
+    }
+
+    assert_eq!(
+      midi.0,
+      vec![
+        vec![MIDI_PROGRAM_CHANGE, 5],
+        vec![MIDI_NOTE_ON, 60, velocity],
+        vec![MIDI_NOTE_OFF, 60, 0],
+        vec![MIDI_PROGRAM_CHANGE, 7],
+        vec![MIDI_NOTE_ON, 72, velocity],
+      ]
     );
   }
 
@@ -3039,7 +3082,7 @@ mod tests {
       handle_edit_pattern_event(
         &mut state,
         &mut ScrollViewState::default(),
-        &Player::default(),
+        &mut Player::default(),
         &mut SilentMidiSink,
         KeyEvent::from(KeyCode::Char(digit)),
       )
@@ -3139,7 +3182,7 @@ mod tests {
       handle_edit_pattern_event(
         &mut state,
         &mut ScrollViewState::default(),
-        &Player::default(),
+        &mut Player::default(),
         &mut SilentMidiSink,
         KeyEvent::from(KeyCode::Char('a')),
       )

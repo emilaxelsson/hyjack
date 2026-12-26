@@ -252,6 +252,15 @@ impl Instruments {
     self.get(index).map(|instrument| instrument.name.clone())
   }
 
+  pub fn auto_stop_note(&self, index: InstrumentIndex) -> bool {
+    match self {
+      Self::DirectMapped(_) => false,
+      Self::CustomMapped(instruments) => instruments
+        .get(index.0 as usize)
+        .is_some_and(|instrument| instrument.auto_stop_note),
+    }
+  }
+
   pub fn snap_velocity(&self, index: InstrumentIndex, velocity: Velocity) -> Velocity {
     match self.get(index) {
       Some(instrument) if !instrument.velocity_boundaries.is_empty() => {
