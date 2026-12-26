@@ -11,6 +11,44 @@ Allow instruments to map different pitches to different target MIDI instruments.
   * Custom-mapped instruments have to be configured manually in JSON. No support from Hyjack.
   * `hyjack-to-hydogen` should support custom-mapped instruments by mapping to the corresponding Hydrogen instruments.
 
+## Auto-stop note
+
+Custom-mapped instruments should support an `auto_stop_note` flag which means that Hyjack
+will stop the previous note for that instrument before playing the next one. Hydrogen's
+auto-stop does not work for this, because it only operates within one Hydrogen instrument.
+Auto-stopping is needed both for playback and export.
+
+Direct-mapped instruments and custom instruments with auto-stop disabled must retain their
+existing behavior.
+
+### Auto-stop behavior in Hydrogen export
+
+Note-off events in a Hydrogen song release all sounding notes on the instrument in
+question. Hydrogen's song queue does not guarantee the order of simultaneous note-offs and
+note-ons, so an explicit note-off at the same tick as a retrigger on the same instrument
+can stop the new note. The exporter currently rejects this case.
+
+How to avoid this limitation:
+
+  * For same-instrument retriggers, rely on Hydrogen's instrument auto-stop, which stops
+    the previous note before playing the new one.
+  * For different targets, emit a note-off for the previous note's resolved Hydrogen
+    instrument and pitch.
+
+As an alternative approach, note lengths were considered instead of note-off (for the
+exporter, not for playback), but Hydrogen clips custom note lengths at pattern boundaries,
+so they cannot generally represent stops across patterns.
+
+Only rely on Hydrogen auto-stop when the template enables it, interpreting its
+`isStopNote` setting as Hydrogen does. Do not silently change the template: report
+an actionable error without replacing the output if auto-stop is unavailable.
+Because Hydrogen auto-stop affects every note on its target, shared targets can
+change the behavior of another Hyjack instrument, including one with auto-stop
+disabled. Report such conflicts and other unrepresentable cases, including ambiguous
+simultaneous events, rather than silently exporting incorrect behavior.
+
+
+
 ## Plan
 
 1. **Define the JSON representation and resolution rules.**
@@ -80,20 +118,21 @@ Allow instruments to map different pitches to different target MIDI instruments.
      Verify the previous note-off precedes the new note-on.
    - Run `cargo build`, `cargo +nightly fmt`, `cargo clippy`, and `cargo test`.
 9. **Preserve auto-stop in Hydrogen export.**
-   - For custom instruments with `auto_stop_note` enabled, export the note-off for
-     the previous sounding note before each new note, using the previous note's
-     resolved Hydrogen instrument and pitch, including when the new note maps to a
-     different instrument. Do not rely solely on Hydrogen's per-instrument auto-stop.
-   - Match playback's per-Hyjack-instrument tracking and explicit note-off behavior,
-     accounting for event timing, simultaneous notes, sequence and pattern boundaries,
-     and repeated patterns. Preserve existing behavior for disabled and direct-mapped
-     instruments. Report any behavior that cannot be represented instead of silently
-     producing an incorrect export.
+   - Implement per-instrument tracking and explicit note-offs for auto-stop, with
+     failure-safe reporting of unrepresentable cases.
    - Add focused export tests for enabled and disabled auto-stop, same and different
      mapped targets, independent instruments, explicit note-offs, event ordering and
      timing, and transitions between and repeated uses of patterns. Update the
      documentation as needed and run `cargo build`, `cargo +nightly fmt`,
      `cargo clippy`, and `cargo test`.
+10. **In export, use Hydrogen auto-stop for same-instrument retriggers.**
+    - This step changes the note-off handling used in the preceding step.
+    - Implement the same-instrument strategy and safeguards described in
+      [Auto-stop note](#auto-stop-note), while retaining cross-instrument note-offs.
+    - Add focused tests for same-target retriggers, enabled and disabled template
+      settings, shared targets, different-target stops, simultaneous notes, explicit
+      note-offs, pattern boundaries, and repeated patterns. Update the README and run
+      `cargo build`, `cargo +nightly fmt`, `cargo clippy`, and `cargo test`.
 
 
 
@@ -181,3 +220,4 @@ errors. Neither the mappings nor their configuration are exposed in the TUI.
 - Step 9: Complete — export auto-stop note-offs across pattern occurrences, reject
   Hydrogen ordering and note-isolation limitations, and preserve output on failure.
   Build, formatting, Clippy, and tests passed.
+- Step 10: Pending — use Hydrogen auto-stop for same-instrument retriggers.
