@@ -1,9 +1,9 @@
 use std::num::{NonZero, NonZeroU8};
 
-use serde::{Deserialize, Serialize, Serializer};
+use serde::{Deserialize, Serialize};
 
 use crate::state::instruments::InstrumentIndex;
-use crate::utils::{Adjustable, TwoDigits, sub_one, to_spaced_raw_value};
+use crate::utils::{Adjustable, TwoDigits, serialize_spaced_items, sub_one};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -201,20 +201,8 @@ impl Adjustable for Note {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Track {
-  #[serde(serialize_with = "serialize_notes")]
+  #[serde(serialize_with = "serialize_spaced_items")]
   pub notes: Vec<Option<Slot>>,
-}
-
-fn serialize_notes<S>(notes: &[Option<Slot>], serializer: S) -> Result<S::Ok, S::Error>
-where
-  S: Serializer,
-{
-  let notes = notes
-    .iter()
-    .map(to_spaced_raw_value)
-    .collect::<Result<Vec<_>, _>>()
-    .map_err(serde::ser::Error::custom)?;
-  notes.serialize(serializer)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

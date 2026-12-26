@@ -1786,6 +1786,45 @@ mod tests {
   }
 
   #[test]
+  fn saving_song_keeps_pitch_mappings_on_one_line_and_round_trips() {
+    let path = temporary_song_path("save-compact-mappings");
+    let mut state = test_state();
+    let instruments = serde_json::json!({
+      "CustomMapped": [
+        {
+          "name": "Mapped",
+          "velocity_boundaries": [],
+          "mappings": [
+            {"input_max": 27, "target_instrument": 0, "output_start": 36},
+            {"input_min": 28, "input_max": 29, "target_instrument": 1, "output_start": 36},
+            {"input_min": 30, "target_instrument": 2, "output_start": 0}
+          ]
+        },
+        {"name": "Empty", "velocity_boundaries": [], "mappings": []}
+      ]
+    });
+    state.instruments = serde_json::from_value(instruments.clone()).unwrap();
+
+    state.save_to_file(&path).unwrap();
+    let json = std::fs::read_to_string(&path).unwrap();
+    let loaded = AppState::load_from_file(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+
+    assert!(json.contains(
+      r#""mappings": [
+          {"input_max":27, "target_instrument":0, "output_start":36},
+          {"input_min":28, "input_max":29, "target_instrument":1, "output_start":36},
+          {"input_min":30, "target_instrument":2, "output_start":0}
+        ]"#
+    ));
+    assert!(json.contains(r#""mappings": []"#));
+    assert_eq!(
+      serde_json::to_value(&loaded.instruments).unwrap(),
+      instruments
+    );
+  }
+
+  #[test]
   fn saving_snaps_layered_notes_without_changing_note_offs_or_other_slots() {
     let mut state = layered_test_state();
     let note = state.patterns[0].get_note(0, 0).unwrap();

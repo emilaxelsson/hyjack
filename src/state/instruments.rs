@@ -2,7 +2,7 @@ use anyhow::{Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
 use crate::state::pattern::{Note, Velocity};
-use crate::utils::Adjustable;
+use crate::utils::{Adjustable, serialize_spaced_items};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -65,6 +65,7 @@ pub enum Instruments {
 pub struct CustomInstrument {
   #[serde(flatten)]
   metadata: InstrumentMetadata,
+  #[serde(serialize_with = "serialize_spaced_items")]
   mappings: Vec<PitchMapping>,
 }
 

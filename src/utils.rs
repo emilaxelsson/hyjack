@@ -2,7 +2,7 @@ use std::io::{self, Write};
 use std::num::NonZero;
 
 use nonempty::NonEmpty;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
 use serde_json::value::RawValue;
 
 pub fn sub_one(x: NonZero<usize>) -> usize {
@@ -91,6 +91,21 @@ pub fn to_spaced_raw_value<T: Serialize>(value: &T) -> serde_json::Result<Box<Ra
   let mut serializer = serde_json::Serializer::with_formatter(&mut json, SpacedFormatter);
   value.serialize(&mut serializer)?;
   serde_json::from_slice(&json)
+}
+
+/// Keep each array item on one line in pretty-printed JSON.
+///
+/// Raw JSON prevents the outer serializer from expanding each item's contents.
+pub fn serialize_spaced_items<T: Serialize, S: Serializer>(
+  values: &[T],
+  serializer: S,
+) -> Result<S::Ok, S::Error> {
+  let values = values
+    .iter()
+    .map(to_spaced_raw_value)
+    .collect::<Result<Vec<_>, _>>()
+    .map_err(serde::ser::Error::custom)?;
+  values.serialize(serializer)
 }
 
 struct SpacedFormatter;
