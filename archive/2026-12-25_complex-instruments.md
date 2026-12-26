@@ -79,6 +79,21 @@ Allow instruments to map different pitches to different target MIDI instruments.
      instruments, explicit note-offs, playback lifecycle changes, and preview.
      Verify the previous note-off precedes the new note-on.
    - Run `cargo build`, `cargo +nightly fmt`, `cargo clippy`, and `cargo test`.
+9. **Preserve auto-stop in Hydrogen export.**
+   - For custom instruments with `auto_stop_note` enabled, export the note-off for
+     the previous sounding note before each new note, using the previous note's
+     resolved Hydrogen instrument and pitch, including when the new note maps to a
+     different instrument. Do not rely solely on Hydrogen's per-instrument auto-stop.
+   - Match playback's per-Hyjack-instrument tracking and explicit note-off behavior,
+     accounting for event timing, simultaneous notes, sequence and pattern boundaries,
+     and repeated patterns. Preserve existing behavior for disabled and direct-mapped
+     instruments. Report any behavior that cannot be represented instead of silently
+     producing an incorrect export.
+   - Add focused export tests for enabled and disabled auto-stop, same and different
+     mapped targets, independent instruments, explicit note-offs, event ordering and
+     timing, and transitions between and repeated uses of patterns. Update the
+     documentation as needed and run `cargo build`, `cargo +nightly fmt`,
+     `cargo clippy`, and `cargo test`.
 
 
 
@@ -163,3 +178,4 @@ errors. Neither the mappings nor their configuration are exposed in the TUI.
   enabled and disabled instruments, JSON validation and round trips, mapped targets,
   explicit note-offs, lifecycle changes, and preview. Build, formatting, Clippy,
   and tests passed.
+- Step 9: Pending — preserve auto-stop behavior in Hydrogen export.
