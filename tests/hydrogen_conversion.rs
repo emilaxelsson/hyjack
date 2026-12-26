@@ -256,7 +256,7 @@ fn unrepresentable_auto_stop_preserves_existing_output() {
     .output()
     .unwrap();
   assert!(!output.status.success());
-  assert!(String::from_utf8_lossy(&output.stderr).contains("indeterminate playback order"));
+  assert!(String::from_utf8_lossy(&output.stderr).contains("enable isStopNote"));
   assert_eq!(fs::read_to_string(destination).unwrap(), "original output");
 }
 

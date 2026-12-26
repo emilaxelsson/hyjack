@@ -220,4 +220,8 @@ errors. Neither the mappings nor their configuration are exposed in the TUI.
 - Step 9: Complete — export auto-stop note-offs across pattern occurrences, reject
   Hydrogen ordering and note-isolation limitations, and preserve output on failure.
   Build, formatting, Clippy, and tests passed.
-- Step 10: Pending — use Hydrogen auto-stop for same-instrument retriggers.
+- Step 10: Complete — use template-enabled Hydrogen auto-stop for same-target
+  retriggers, preserve cross-target note-offs, and reject shared-target and timing
+  conflicts. Build, formatting, Clippy, and tests passed.
+
+No steps remain.

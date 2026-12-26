@@ -450,10 +450,13 @@ About the conversion:
   * Notes advanced before the start of the song are placed at the start, as in Hyjack playback.
   * Notes due at or beyond the end are placed at the last tick.
   * Velocity-zero notes become Hydrogen note-off events.
-  * Custom auto-stop inserts the same note-off events for the previous mapped
-    instrument and pitch. Hydrogen note-offs release all notes on that instrument,
-    and Hydrogen does not guarantee the order of events at the same tick.
-    Export reports an error when these limitations could stop another note or make
-    an auto-stop's ordering ambiguous, including same-instrument retriggers.
-    As note lengths are not known to Hyjack, potentially sounding notes are
-    conservatively considered active until their matching note-off.
+  * For custom auto-stop, a change of mapped target inserts a note-off for the
+    previous instrument and pitch. Retriggers on the same target require that
+    instrument's Hydrogen "Auto-Stop Note" (`isStopNote`) setting to be enabled
+    in the template; export never changes that setting. Hydrogen defaults a missing
+    or empty setting to enabled, and otherwise only the exact value `true` enables it.
+    Hydrogen note-offs and auto-stop release all notes on their target, and the
+    order of events at the same tick is not guaranteed. Export reports conflicts,
+    including shared targets and ambiguous simultaneous events, rather than
+    changing their behavior. Potentially sounding notes are conservatively
+    considered active until their matching note-off.
