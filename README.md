@@ -340,6 +340,7 @@ instrument list.
       {
         "name": "Drum kit",
         "velocity_boundaries": [],
+        "auto_stop_note": false,
         "mappings": [
           { "input_max": 35, "target_instrument": 0, "output_start": 36 },
           { "input_min": 36, "input_max": 71, "target_instrument": 1, "output_start": 36 }
@@ -348,6 +349,7 @@ instrument list.
       {
         "name": "Layered instrument",
         "velocity_boundaries": [0.2, 0.4, 0.8],
+        "auto_stop_note": false,
         "mappings": [
           { "target_instrument": 2, "output_start": 0 }
         ]
@@ -370,6 +372,9 @@ have no intervals. `velocity_boundaries` must be strictly increasing and between
 0.0 and 1.0. Empty boundaries give full velocity resolution; nonempty boundaries
 enable layered editing and require exactly one interval. Layered and unlayered
 instruments can coexist.
+
+Every custom instrument requires a Boolean `auto_stop_note` field. The flag is
+stored in the song but does not yet affect playback or preview.
 
 Invalid mappings are rejected when loading the song. Playback, note preview, and
 Hydrogen export report an error for an unmapped pitch or missing custom instrument;

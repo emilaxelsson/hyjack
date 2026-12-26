@@ -154,6 +154,7 @@ errors. Neither the mappings nor their configuration are exposed in the TUI.
 - Step 5: Complete — documented custom mappings and verified the existing coverage,
   adding an editor-level test for mixed velocity behavior. Build, formatting, Clippy,
   and tests passed.
-- Step 6: Pending — add the custom-instrument auto-stop flag.
+- Step 6: Complete — added the required custom-instrument auto-stop flag and JSON
+  validation and round-trip tests. Build, formatting, Clippy, and tests passed.
 - Step 7: Pending — stop previous notes during playback and preview.
 - Step 8: Pending — document and verify auto-stop behavior.

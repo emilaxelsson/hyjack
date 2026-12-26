@@ -1794,13 +1794,14 @@ mod tests {
         {
           "name": "Mapped",
           "velocity_boundaries": [],
+          "auto_stop_note": false,
           "mappings": [
             {"input_max": 27, "target_instrument": 0, "output_start": 36},
             {"input_min": 28, "input_max": 29, "target_instrument": 1, "output_start": 36},
             {"input_min": 30, "target_instrument": 2, "output_start": 0}
           ]
         },
-        {"name": "Empty", "velocity_boundaries": [], "mappings": []}
+        {"name": "Empty", "velocity_boundaries": [], "auto_stop_note": false, "mappings": []}
       ]
     });
     state.instruments = serde_json::from_value(instruments.clone()).unwrap();
@@ -2785,11 +2786,13 @@ mod tests {
         {
           "name": "Continuous",
           "velocity_boundaries": [],
+          "auto_stop_note": false,
           "mappings": [{ "target_instrument": 0, "output_start": 0 }]
         },
         {
           "name": "Layered",
           "velocity_boundaries": [0.2, 0.4, 0.8],
+          "auto_stop_note": false,
           "mappings": [{ "target_instrument": 1, "output_start": 0 }]
         }
       ]

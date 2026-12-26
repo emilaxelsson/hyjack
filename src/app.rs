@@ -2966,6 +2966,7 @@ mod tests {
       "CustomMapped": [{
         "name": "Mapped",
         "velocity_boundaries": [],
+        "auto_stop_note": false,
         "mappings": [
           {"input_min": 36, "input_max": 36, "target_instrument": 9, "output_start": 70}
         ]

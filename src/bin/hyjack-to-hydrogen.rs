@@ -780,6 +780,7 @@ mod tests {
           {
             "name": "Kit",
             "velocity_boundaries": [],
+            "auto_stop_note": false,
             "mappings": [
               { "input_max": 37, "target_instrument": 1, "output_start": 90 },
               { "input_min": 38, "target_instrument": 0, "output_start": 20 }
@@ -788,6 +789,7 @@ mod tests {
           {
             "name": "Layered",
             "velocity_boundaries": [0.5],
+            "auto_stop_note": false,
             "mappings": [{ "target_instrument": 1, "output_start": 0 }]
           }
         ]

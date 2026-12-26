@@ -1865,6 +1865,7 @@ mod tests {
         {
           "name": "Split",
           "velocity_boundaries": [],
+          "auto_stop_note": false,
           "mappings": [
             {"input_min": 36, "input_max": 36, "target_instrument": 5, "output_start": 60},
             {"input_min": 37, "input_max": 37, "target_instrument": 7, "output_start": 72}
@@ -1873,6 +1874,7 @@ mod tests {
         {
           "name": "Shared program",
           "velocity_boundaries": [],
+          "auto_stop_note": false,
           "mappings": [
             {"input_min": 36, "input_max": 36, "target_instrument": 7, "output_start": 80}
           ]

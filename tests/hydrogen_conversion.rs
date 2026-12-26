@@ -204,7 +204,9 @@ fn failed_custom_mapping_export_reports_context_and_preserves_output() {
     let mut song = original.clone();
     song["patterns"][0]["tracks"][0]["notes"][0]["instrument"] = instrument_index.into();
     song["instruments"] = serde_json::json!({
-      "CustomMapped": [{ "name": "Kit", "velocity_boundaries": [], "mappings": mappings }]
+      "CustomMapped": [{
+        "name": "Kit", "velocity_boundaries": [], "auto_stop_note": false, "mappings": mappings
+      }]
     });
     fs::write(&input, song.to_string()).unwrap();
     fs::write(&destination, "original output").unwrap();

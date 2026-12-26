@@ -65,6 +65,7 @@ pub enum Instruments {
 pub struct CustomInstrument {
   #[serde(flatten)]
   metadata: InstrumentMetadata,
+  auto_stop_note: bool,
   #[serde(serialize_with = "serialize_spaced_items")]
   mappings: Vec<PitchMapping>,
 }
@@ -73,6 +74,7 @@ pub struct CustomInstrument {
 struct CustomInstrumentData {
   #[serde(flatten)]
   metadata: InstrumentMetadata,
+  auto_stop_note: bool,
   mappings: Vec<PitchMapping>,
 }
 
@@ -159,6 +161,7 @@ impl TryFrom<CustomInstrumentData> for CustomInstrument {
     data.validate()?;
     Ok(Self {
       metadata: data.metadata,
+      auto_stop_note: data.auto_stop_note,
       mappings: data.mappings,
     })
   }
@@ -296,6 +299,7 @@ mod tests {
         {
           "name": "Kit",
           "velocity_boundaries": [],
+          "auto_stop_note": false,
           "mappings": [
             { "input_min": 36, "input_max": 71, "target_instrument": 1, "output_start": 36 },
             { "input_min": 12, "input_max": 35, "target_instrument": 0, "output_start": 104 }
@@ -304,9 +308,10 @@ mod tests {
         {
           "name": "Layered",
           "velocity_boundaries": [0.2, 0.4, 0.8],
+          "auto_stop_note": true,
           "mappings": [{ "target_instrument": 2, "output_start": 0 }]
         },
-        { "name": "Empty", "velocity_boundaries": [], "mappings": [] }
+        { "name": "Empty", "velocity_boundaries": [], "auto_stop_note": false, "mappings": [] }
       ]
     })
   }
@@ -331,6 +336,28 @@ mod tests {
     }
     for (index, pitch) in [(0, 11), (0, 72), (1, 108), (2, 0), (3, 0)] {
       assert!(instruments.resolve(InstrumentIndex(index), pitch).is_err());
+    }
+  }
+
+  #[test]
+  fn custom_auto_stop_must_be_present_and_boolean() {
+    let mut json = custom_instruments();
+    json["CustomMapped"][0]
+      .as_object_mut()
+      .unwrap()
+      .remove("auto_stop_note");
+    let error = serde_json::from_value::<Instruments>(json.clone())
+      .err()
+      .unwrap();
+    assert!(error.to_string().contains("auto_stop_note"));
+    let error = serde_json::from_str::<Instruments>(&json.to_string())
+      .err()
+      .unwrap();
+    assert!(error.to_string().contains("auto_stop_note"));
+
+    for invalid in [json!(null), json!("false"), json!(0)] {
+      json["CustomMapped"][0]["auto_stop_note"] = invalid;
+      assert!(serde_json::from_value::<Instruments>(json.clone()).is_err());
     }
   }
 
@@ -450,6 +477,7 @@ mod tests {
       "CustomMapped": [{
         "name": "Identity",
         "velocity_boundaries": [],
+        "auto_stop_note": false,
         "mappings": [{
           "input_min": null, "input_max": null, "target_instrument": 127, "output_start": 0
         }]
