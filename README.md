@@ -373,8 +373,14 @@ have no intervals. `velocity_boundaries` must be strictly increasing and between
 enable layered editing and require exactly one interval. Layered and unlayered
 instruments can coexist.
 
-Every custom instrument requires a Boolean `auto_stop_note` field. The flag is
-stored in the song but does not yet affect playback or preview.
+Every custom instrument requires a Boolean `auto_stop_note` field. When true,
+playback and note preview stop that Hyjack instrument's previous sounding note
+before playing its next note, even if they map to different target instruments.
+Tracking is independent for each Hyjack instrument. An explicit note-off clears
+the tracked note if it matches. When false, Hyjack does not automatically stop it.
+Hydrogen's own auto-stop only works within one Hydrogen instrument: without Hyjack
+stopping the previous note, it keeps sounding unless the new note maps to the
+same Hydrogen instrument.
 
 Invalid mappings are rejected when loading the song. Playback, note preview, and
 Hydrogen export report an error for an unmapped pitch or missing custom instrument;
@@ -388,11 +394,11 @@ direct mappings.
 
 ### Note-off
 
-Hyjack only sends note-off in one specific situation: when playing a note with velocity 0. It first selects the note's instrument, so this can be used e.g. to choke a cymbal or to control the length of a bass note.
+Hyjack sends note-off when playing a note with velocity 0. It first selects the note's instrument, so this can be used e.g. to choke a cymbal or to control the length of a bass note. Custom instruments with `auto_stop_note` enabled also send note-off before their next note, as described in [Custom instrument mappings](#custom-instrument-mappings).
 
 When using Hydrogen as synthesizer, make sure its "Ignore Note-Off" setting is disabled. Otherwise it will ignore note-off messages from Hyjack.
 
-For ordinary notes (i.e. velocity greater than 0), Hyjack does not send note-off messages. This is usually good for drums, because:
+For ordinary notes (i.e. velocity greater than 0), without custom auto-stop enabled, Hyjack does not send note-off messages. This is usually good for drums, because:
 
   * Drums typically have short decay times
   * Multiple sequential hits on the same drum should overlap naturally

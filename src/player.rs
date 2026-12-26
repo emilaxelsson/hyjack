@@ -1968,6 +1968,31 @@ mod tests {
   }
 
   #[test]
+  fn disabled_auto_stop_allows_overlapping_preview_notes() {
+    let instruments = custom_instruments();
+    let mut midi = RecordingMidiSink(Vec::new());
+    let mut player = Player::default();
+    let mut note = test_note(None);
+
+    player.emit_note_on(&instruments, &note, &mut midi).unwrap();
+    note.semitone = Semitone(1);
+    player.emit_note_on(&instruments, &note, &mut midi).unwrap();
+    player.emit_note_on(&instruments, &note, &mut midi).unwrap();
+
+    assert_eq!(
+      midi.0,
+      vec![
+        vec![MIDI_PROGRAM_CHANGE, 5],
+        vec![MIDI_NOTE_ON, 60, 64],
+        vec![MIDI_PROGRAM_CHANGE, 7],
+        vec![MIDI_NOTE_ON, 72, 64],
+        vec![MIDI_PROGRAM_CHANGE, 7],
+        vec![MIDI_NOTE_ON, 72, 64],
+      ]
+    );
+  }
+
+  #[test]
   fn auto_stop_preview_tracks_instruments_independently() {
     let instruments = auto_stop_instruments();
     let mut midi = RecordingMidiSink(Vec::new());

@@ -159,4 +159,7 @@ errors. Neither the mappings nor their configuration are exposed in the TUI.
 - Step 7: Complete — stop previous notes during playback and preview, retaining
   per-instrument tracking across seeks and stop/start transitions and handling
   explicit note-offs. Build, formatting, Clippy, and tests passed.
-- Step 8: Pending — document and verify auto-stop behavior.
+- Step 8: Complete — documented auto-stop playback and preview behavior and verified
+  enabled and disabled instruments, JSON validation and round trips, mapped targets,
+  explicit note-offs, lifecycle changes, and preview. Build, formatting, Clippy,
+  and tests passed.
