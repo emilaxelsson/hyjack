@@ -442,8 +442,11 @@ impl Playback {
   }
 }
 
+/// Shared MIDI output state for playback and preview, retained across seeks and stops.
 struct NoteOutput {
+  /// Last selected MIDI program, or `None` when it must be selected again.
   last_program: Option<u8>,
+  /// Last sounding (program, pitch) for each auto-stop Hyjack instrument index.
   sounding: [Option<(u8, u8)>; 256],
 }
 
@@ -465,6 +468,7 @@ impl NoteOutput {
     Ok(())
   }
 
+  /// Resolve and send a note, stopping the previous note for auto-stop instruments.
   fn play_note(
     &mut self,
     instruments: &Instruments,
@@ -472,6 +476,7 @@ impl NoteOutput {
     midi: &mut dyn MidiSink,
     preview: bool,
   ) -> Result<()> {
+    // Resolve first so an unmapped new note does not interrupt the previous one.
     let (program, message) = note_message(instruments, note)?;
     let index = usize::from(note.instrument.0);
     let auto_stop = instruments.auto_stop_note(note.instrument);
@@ -480,17 +485,20 @@ impl NoteOutput {
       && is_note_on
       && let Some((previous_program, previous_pitch)) = self.sounding[index]
     {
+      // The previous note may have been mapped to a different target program.
       self.select_program(previous_program, midi, false)?;
       midi.send(&[MIDI_NOTE_OFF | MIDI_CHANNEL, previous_pitch, 0])?;
       self.sounding[index] = None;
     }
 
+    // Previews always select the program; playback avoids redundant changes.
     self.select_program(program, midi, preview)?;
     midi.send(&message)?;
     if auto_stop {
       if is_note_on {
         self.sounding[index] = Some((program, message[1]));
       } else if self.sounding[index] == Some((program, message[1])) {
+        // An explicit note-off only clears the matching sounding note.
         self.sounding[index] = None;
       }
     }
@@ -1960,7 +1968,7 @@ mod tests {
   }
 
   #[test]
-  fn auto_stop_preview_tracks_each_instrument_and_explicit_note_offs() {
+  fn auto_stop_preview_tracks_instruments_independently() {
     let instruments = auto_stop_instruments();
     let mut midi = RecordingMidiSink(Vec::new());
     let mut player = Player::default();
@@ -1986,6 +1994,29 @@ mod tests {
       ]
     );
 
+    midi.0.clear();
+    note.instrument = InstrumentIndex(1);
+    note.semitone = Semitone(0);
+    player.emit_note_on(&instruments, &note, &mut midi).unwrap();
+    assert_eq!(
+      midi.0,
+      vec![
+        vec![MIDI_NOTE_OFF, 80, 0],
+        vec![MIDI_PROGRAM_CHANGE, 7],
+        vec![MIDI_NOTE_ON, 80, 64],
+      ]
+    );
+  }
+
+  #[test]
+  fn auto_stop_preview_only_clears_a_matching_explicit_note_off() {
+    let instruments = auto_stop_instruments();
+    let mut midi = RecordingMidiSink(Vec::new());
+    let mut player = Player::default();
+    let mut note = test_note(None);
+    note.semitone = Semitone(1);
+    player.emit_note_on(&instruments, &note, &mut midi).unwrap();
+
     // A note-off for a different pitch must not forget the sounding note.
     midi.0.clear();
     note.semitone = Semitone(0);
@@ -2006,14 +2037,11 @@ mod tests {
       ]
     );
 
-    // A matching note-off clears only its own instrument.
+    // A matching note-off prevents a redundant automatic note-off.
     midi.0.clear();
     note.velocity = Velocity(0);
     player.emit_note_on(&instruments, &note, &mut midi).unwrap();
     note.velocity = Velocity(50);
-    player.emit_note_on(&instruments, &note, &mut midi).unwrap();
-    note.instrument = InstrumentIndex(1);
-    note.semitone = Semitone(0);
     player.emit_note_on(&instruments, &note, &mut midi).unwrap();
     assert_eq!(
       midi.0,
@@ -2022,9 +2050,6 @@ mod tests {
         vec![MIDI_NOTE_OFF, 72, 0],
         vec![MIDI_PROGRAM_CHANGE, 7],
         vec![MIDI_NOTE_ON, 72, 64],
-        vec![MIDI_NOTE_OFF, 80, 0],
-        vec![MIDI_PROGRAM_CHANGE, 7],
-        vec![MIDI_NOTE_ON, 80, 64],
       ]
     );
   }
