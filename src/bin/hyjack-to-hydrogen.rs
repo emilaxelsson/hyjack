@@ -62,6 +62,14 @@ struct RowTiming {
   playback_duration: Duration,
 }
 
+#[derive(Default)]
+struct TickEvents {
+  note_off: bool,
+  auto_stop_off: bool,
+  note_on: bool,
+  auto_stop_on: bool,
+}
+
 fn child<'a, 'input>(node: Node<'a, 'input>, name: &str) -> Result<Node<'a, 'input>> {
   let mut matches = node
     .children()
@@ -227,28 +235,51 @@ fn place_events(segments: &mut [Segment], events: Vec<Event>) -> Result<()> {
   }
   for segment in segments {
     segment.notes.sort_by_key(|note| note.position);
-    let mut simultaneous: HashMap<(usize, u32), (bool, bool, bool, bool)> = HashMap::new();
-    for note in &segment.notes {
-      let flags = simultaneous
-        .entry((note.position, note.instrument))
-        .or_default();
-      if note.velocity == 0 {
-        flags.0 = true;
-        flags.1 |= note.auto_stop;
-      } else {
-        flags.2 = true;
-        flags.3 |= note.auto_stop;
-      }
-      ensure!(
-        !(flags.0 && flags.2 && (flags.1 || flags.3)),
-        "pattern {:?}, Hydrogen tick {}: auto-stop note-off and note-on for instrument {} \
-         have an indeterminate playback order",
-        segment.base_name,
-        note.position,
-        note.instrument
-      );
-    }
+    validate_tick_order(segment)?;
   }
+  Ok(())
+}
+
+fn validate_tick_order(segment: &Segment) -> Result<()> {
+  let mut simultaneous: HashMap<(usize, u32), TickEvents> = HashMap::new();
+  for note in &segment.notes {
+    let flags = simultaneous
+      .entry((note.position, note.instrument))
+      .or_default();
+    if note.velocity == 0 {
+      flags.note_off = true;
+      flags.auto_stop_off |= note.auto_stop;
+    } else {
+      flags.note_on = true;
+      flags.auto_stop_on |= note.auto_stop;
+    }
+    // Hydrogen's song queue orders by time only, not by XML order.
+    ensure!(
+      !(flags.note_off && flags.note_on && (flags.auto_stop_off || flags.auto_stop_on)),
+      "pattern {:?}, Hydrogen tick {}: auto-stop note-off and note-on for instrument {} \
+       have an indeterminate playback order",
+      segment.base_name,
+      note.position,
+      note.instrument
+    );
+  }
+  Ok(())
+}
+
+fn validate_isolated_stop(
+  active: &HashMap<u32, Vec<(u8, u8)>>,
+  instrument: u32,
+  note: (u8, u8),
+  context: &str,
+  action: &str,
+) -> Result<()> {
+  // Hydrogen releases every playing note on the target instrument, regardless of pitch.
+  ensure!(
+    active
+      .get(&instrument)
+      .is_none_or(|notes| notes.iter().all(|other| *other == note)),
+    "{context}: Hydrogen {action} would also stop other notes on instrument {instrument}"
+  );
   Ok(())
 }
 
@@ -265,13 +296,13 @@ fn add_auto_stops(mut events: Vec<Event>) -> Result<Vec<Event>> {
     let index = usize::from(event.hyjack_instrument);
     if event.auto_stop && event.velocity != 0 {
       if let Some((instrument, pitch)) = sounding[index] {
-        ensure!(
-          active.get(&instrument).is_none_or(|notes| notes
-            .iter()
-            .all(|note| *note == (event.hyjack_instrument, pitch))),
-          "{}: Hydrogen auto-stop would also stop other notes on instrument {instrument}",
-          event.context
-        );
+        validate_isolated_stop(
+          &active,
+          instrument,
+          (event.hyjack_instrument, pitch),
+          &event.context,
+          "auto-stop",
+        )?;
         result.push(Event {
           time: event.time,
           time_nanos: event.time_nanos,
@@ -290,14 +321,13 @@ fn add_auto_stops(mut events: Vec<Event>) -> Result<Vec<Event>> {
       sounding[index] = Some((event.instrument, event.pitch));
     } else if event.velocity == 0 {
       if event.auto_stop {
-        ensure!(
-          active.get(&event.instrument).is_none_or(|notes| notes
-            .iter()
-            .all(|note| *note == (event.hyjack_instrument, event.pitch))),
-          "{}: Hydrogen note-off would also stop other notes on instrument {}",
-          event.context,
-          event.instrument
-        );
+        validate_isolated_stop(
+          &active,
+          event.instrument,
+          (event.hyjack_instrument, event.pitch),
+          &event.context,
+          "note-off",
+        )?;
       }
       for (other_index, previous) in sounding.iter().enumerate() {
         if let Some((instrument, pitch)) = previous {
