@@ -476,6 +476,16 @@ impl NoteOutput {
     Ok(())
   }
 
+  fn stop_previous_note(&mut self, index: usize, midi: &mut dyn MidiSink) -> Result<()> {
+    if let Some((previous_program, previous_pitch)) = self.sounding[index] {
+      // The previous note may have been mapped to a different target program.
+      self.select_program(previous_program, midi, false)?;
+      midi.send(&[MIDI_NOTE_OFF | MIDI_CHANNEL, previous_pitch, 0])?;
+      self.sounding[index] = None;
+    }
+    Ok(())
+  }
+
   /// Resolve and send a note, stopping the previous note for auto-stop instruments.
   fn play_note(
     &mut self,
@@ -497,14 +507,8 @@ impl NoteOutput {
     let index = usize::from(note.instrument.0);
     let auto_stop = instruments.auto_stop_note(note.instrument);
     let is_note_on = message[0] == (MIDI_NOTE_ON | MIDI_CHANNEL);
-    if auto_stop
-      && is_note_on
-      && let Some((previous_program, previous_pitch)) = self.sounding[index]
-    {
-      // The previous note may have been mapped to a different target program.
-      self.select_program(previous_program, midi, false)?;
-      midi.send(&[MIDI_NOTE_OFF | MIDI_CHANNEL, previous_pitch, 0])?;
-      self.sounding[index] = None;
+    if auto_stop && is_note_on {
+      self.stop_previous_note(index, midi)?;
     }
 
     // Previews always select the program; playback avoids redundant changes.
