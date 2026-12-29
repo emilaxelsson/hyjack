@@ -2,6 +2,9 @@
 
 This file documents some details about how Hyjack works.
 
+  * It should *only* cover *behaviors*, not implementation details, design choices, etc.
+  * It should not cover usage instructions (those belong in [README.md](README.md)).
+
 
 
 ## Effect categories
@@ -11,7 +14,7 @@ Slots can have effects, and these are divided into two categories:
   * **Note effects** affect individual notes. Currently: `Delay`, `Advance`.
   * **Song effects** affect more than an individual note. Currently: `SetTempo`.
 
-This distinction is relevant for explaining some aspects of how editing works.
+This division is relevant for explaining some aspects of how editing works.
 
 
 
@@ -64,3 +67,30 @@ Undo and redo restore the affected location when it is known:
   * Clipboard edits restore the cursor position from which they were issued, even when that slot was unchanged.
 
 A selection is restored only when its pattern, cursor and bounds are compatible with the restored location. If no location is available or its pattern no longer matches, focus is left unchanged apart from bounds clamping. Song-wide edits, including save normalization, have no single focus location. After a successful undo or redo without a usable location, a banner is shown.
+
+
+
+## Auto-stop in Hydrogen export
+
+For a custom instrument with `auto_stop_note` enabled, playback stops its previous note before playing the next one. Hydrogen export preserves this behavior in the following way:
+
+  * **Different Hydrogen instruments for the two sequential notes:**\
+    A note-off for the previous instrument and pitch is placed at the time of the new note.
+  * **Same Hydrogen instrument for the two sequential notes:**\
+    Rely on Hydrogen's auto-stop behavior. This only works if the template instrument's "Auto-Stop Note" setting is enabled. Note that two notes can map to the same Hydrogen instrument when the pitches differ.
+
+For example, if two bass notes map to different Hydrogen instruments, the exported song explicitly stops the first instrument when the second note begins. If both map to the same Hydrogen instrument, that instrument must have "Auto-Stop Note" enabled in the template so that Hydrogen automatically stops the previous note. Export does not change the template setting.
+
+In the template's XML, the setting is `isStopNote`. A missing or empty value is treated as enabled; otherwise, only the exact value `true` enables it.
+
+### When export reports a conflict
+
+Hydrogen note-offs and auto-stop release all sounding notes on the target instrument, not just one pitch. If two Hyjack instruments map to the same Hydrogen instrument, one of them can therefore stop the other's notes. Hydrogen also does not guarantee the order of events at the same tick.
+
+Due to these limitations, the Hydrogen export reports an error when it cannot preserve the notes' behavior, for example when a stop would affect another sounding note or simultaneous events have an ambiguous order. For these checks, notes may be considered sounding until a matching note-off, even if their samples have already decayed.
+
+
+
+## JSON representation
+
+When loading a song, Hyjack rejects unknown fields, including in patterns, notes, sequence, and focus. A song containing fields added by a newer version may therefore require that version to open.

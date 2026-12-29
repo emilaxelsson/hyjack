@@ -84,8 +84,6 @@ Choice: █
 Select the Hydrogen MIDI input option.
 
 The Hyjack UI starts up, and you can press `Space` to start playing.
-Ctrl+C does not terminate Hyjack while a normal-terminal prompt is open; answer
-the prompt to continue.
 
 ### Converting to Hydrogen
 
@@ -111,7 +109,7 @@ cp ./examples/GMRockKit_template.json my_song.json
 cargo run --bin hyjack my_song.json
 ```
 
-[GMRockKit_template.json](./examples/GMRockKit_template.json) is an empty song configured for the GMRockKit drum kit.
+[GMRockKit_template.json](./examples/GMRockKit_template.json) is an empty song configured for Hydrogen's GMRockKit drum kit.
 
 You can also generate a new empty Hyjack song from any Hydrogen song:
 
@@ -120,7 +118,7 @@ cargo run --bin hydrogen-to-hyjack examples/GMRockKit_template.h2song > my_song.
 cargo run --bin hyjack my_song.json
 ```
 
-This creates an empty Hyjack song file with song name, BPM and instruments from the Hydrogen song (see [Layered velocity boundaries](#layered-velocity)). The generated file has a single track. You may want add tracks by changing
+This creates an empty Hyjack song file with song name, BPM and instruments from the Hydrogen song. The generated file has a single track. You may want add tracks by changing
 
 ```json
   "track_titles": [
@@ -169,17 +167,27 @@ C  C# D  D# E  F  F# G  G# A  A# B
 a     s     d  f     g     h     j
 ```
 
-Pressing one of these keys when the note column is focused will insert the corresponding note.
+Pressing one of these keys when the note column is focused will insert the corresponding note. Instrument number and velocity can be set using the digit keys.
 
-Instrument number, velocity and effect value can be set using the digit keys.
+When the effect column is focused:
+
+  * `T` – Set the slot's tempo effect to `T00` (100 BPM).
+  * `D` – Set the slot's delay effect to `D00`.
+  * `E` – Set the slot's advance effect to `E00`.
+  * `Delete` – Remove only the effect in the focused slot.
+  * Use digit keys to edit the effect's value. 00–99 corresponds to:
+      - 100–199 BPM for tempo
+      - 0–99% of the row duration for delay and advance
+
+Effects can be entered without a note. Tempo effects still apply; delay and advance have no playback effect until a note is added. Inserting or replacing a note preserves any existing effect.
 
 Editing:
 
   * Hold `Shift` while using navigation keys to select an inclusive rectangle of rows and whole tracks in the current pattern.
   * `Esc` – Clear the selection.
-  * `Ctrl+C` / `Ctrl+X` – Copy / cut the selection, or the whole slot under the cursor if nothing is selected.
-  * `Ctrl+V` – Paste at the cursor, replacing destination slots, including with empty slots.
-  * `Ctrl+Shift+V` – Mix-paste at the cursor, leaving destinations unchanged for empty source slots.
+  * `Ctrl+c` / `Ctrl+x` – Copy / cut the selection, or the whole slot under the cursor if nothing is selected.
+  * `Ctrl+v` – Paste at the cursor, replacing destination slots, including with empty slots.
+  * `Ctrl+Shift+v` – Mix-paste at the cursor, leaving destinations unchanged for empty source slots.
   * `Delete` – Remove selected notes, or remove only the effect if the effect column is focused. See [the deletion rules](./operation.md#deletion-in-the-pattern-panel) for details.
   * `Ctrl+Delete` – Clear the selected slots including all effects.
   * `Enter` – Edit the focused column in the selected slots (or focused slot). Enters a mode with the following controls:
@@ -193,18 +201,6 @@ For details, see:
 
   * [Copy, cut and paste](./operation.md#copy-cut-and-paste-in-the-pattern-panel)
   * [Element-editing](./operation.md#element-editing-in-the-pattern-panel)
-
-When the effect column is focused:
-
-  * `T` – Set a tempo effect to `T00` (100 BPM) in the effect column.
-  * `D` – Set a delay effect to `D00`.
-  * `E` – Set an advance effect to `E00`.
-  * Use digit keys to edit the value: 00–99 corresponds to 100–199 BPM for tempo,
-    or 0–99% of the row duration for delay and advance.
-  * `Delete` – Remove only the effect in the focused slot.
-
-Effects can be entered without a note. Tempo effects still apply; delay and advance have
-no playback effect until a note is added. Inserting or replacing a note preserves any existing effect.
 
 Navigation:
 
@@ -263,11 +259,93 @@ Moving focus to the sequence panel clears the loop region.
 
 The copy/paste functionality in Hyjack (see [Pattern panel editing](#pattern-panel)) uses the system clipboard. It can be used to copy/paste content between different Hyjack instances (of matching version) as well.
 
-See also the [copy, cut and paste rules](./operation.md#copy-cut-and-paste-in-the-pattern-panel) for details.
+See the [copy, cut and paste rules](./operation.md#copy-cut-and-paste-in-the-pattern-panel) for details.
 
 
 
-## Layered velocity
+## Configuring instruments
+
+The [hydrogen-to-hyjack](#hydrogen-to-hyjack) converter creates a song with direct-mapped instruments; for example:
+
+```json
+{
+  "instruments": {
+    "DirectMapped": [
+      {
+        "name": "Kick",
+        "velocity_boundaries": []
+      },
+      {
+        "name": "Stick",
+        "velocity_boundaries": []
+      },
+      {
+        "name": "Snare",
+        "velocity_boundaries": []
+      },
+      ...
+    ]
+  }
+}
+```
+
+`DirectMapped` means that the instruments are listed in the same order as they appear in the Hydrogen template. The listing is simply there to give each instrument a name in Hyjack.
+
+The `velocity_boundaries` field is explained [below](#layered-velocity).
+
+### Custom instrument mappings
+
+In addition to direct-mapped instruments, Hyjack also support *custom-mapped instruments*. These allow you to configure instruments that map *different pitches* of a Hyjack instrument to *different target instruments* in Hydrogen. (Hydrogen itself does not support using different samples for different pitches, so Hyjack offers a way around this limitation.)
+
+Note: Custom-mapped instruments must be configured manually. The TUI does not expose the mappings, and [hydrogen-to-hyjack](./creating-a-new-song) only generates direct-mapped instruments.
+
+For pitch-dependent instrument selection, replace the song's `DirectMapped` section with `CustomMapped` in the JSON file.
+
+Here is an example:
+
+```json
+{
+  "instruments": {
+    "CustomMapped": [
+      {
+        "name": "Snare",
+        "velocity_boundaries": [],
+        "auto_stop_note": false,
+        "mappings": [
+          { "target_instrument": 2, "output_start": 0 }
+        ]
+      },
+      {
+        "name": "Bass guitar",
+        "velocity_boundaries": [],
+        "auto_stop_note": true,
+        "mappings": [
+          { "input_max": 35, "target_instrument": 0, "output_start": 36 },
+          { "input_min": 36, "input_max": 71, "target_instrument": 1, "output_start": 36 }
+        ]
+      }
+    ]
+  }
+}
+```
+
+Explanation:
+
+  * Array positions in the `CustomMapped` array are Hyjack instrument indices (just like for `DirectMapped` instruments).
+  * Each mapping in the `mappings` array covers an input pitch interval from `input_min` to `input_max` (inclusive, and not larger than 0–107).
+      - An omitted `input_min` defaults to 0; an omitted `input_max` defaults to 107.
+      - The calculated output pitch is `output_start + input_pitch - input_min`, using the effective lower bound.
+  * `target_instrument` is a zero-based MIDI program number and the position in the Hydrogen template's instrument list.
+
+Intervals may appear in any order, but must not overlap or have gaps between them. Pitches outside the covered range may be left unmapped; an unlayered instrument may have no intervals.
+
+In the above example, the "Snare" instrument maps pitches *unchanged*, while "Bass guitar" remaps its pitches according to the specified intervals. You typically don't use pitch mappings for percussion instruments.
+
+Every custom-mapped instrument requires a Boolean `auto_stop_note` field. When true, playback and note preview stop that Hyjack instrument's previous sounding note before playing its next note. We cannot rely on Hydrogen's auto-stop note feature for this, because it only works within a single Hydrogen instrument.
+
+Invalid mappings are rejected when loading the song. Playback and note preview skip unmapped pitches or missing custom instruments and show a warning banner. Hydrogen export treats unmapped pitches as errors.
+
+### Layered velocity
 
 Hyjack represents note velocity using a number from 0 to 99. This number is converted to the range 0-127 in the MIDI back end.
 
@@ -275,7 +353,7 @@ Hydrogen instruments use velocity layers to allow different sets of samples to b
 
 When "Apply velocity" is enabled, the instrument can be seen as supporting the full range of note velocities. Then it makes sense to use the full range 0-99 in Hyjack as well.
 
-### Layer blindness
+#### Layer blindness
 
 However, when "Apply velocity" is disabled, the velocity range is effectively limited to the number of layers. Let's say we have an instrument with 4 layers (Hydrogen represents velocities as the range 0.0-1.0):
 
@@ -289,7 +367,7 @@ It is possible to still use the 0-99 range in Hyjack and let Hydrogen do the map
   1. It is not obvious to the Hyjack user where the layer boundaries are. For example, the user may find that a note at velocity 70 is too loud and therefore change it to 50 to get a softer sound. However, this won't make any difference, because layer 3 stretches all the way from (roughly) 40 to 80.
   2. Velocities near the boundaries may suffer from rounding errors due to the conversion from range 0-99 (Hyjack), to 0-127 (MIDI), to 0.0-1.0 (Hydrogen). This could lead to a difference in sound between live playback and offline conversion to Hydrogen.
 
-### Velocity boundaries in Hyjack
+#### Velocity boundaries in Hyjack
 
 To solve both problems, Hyjack can be configured to be aware of instrument layers. This is done using the `velocity_boundaries` field of each instrument. It can look as follows in Hyjack's JSON format:
 
@@ -297,27 +375,27 @@ To solve both problems, Hyjack can be configured to be aware of instrument layer
 {
   "instruments": {
     "DirectMapped": [
-      ...,
       {
         "name": "Snare",
         "velocity_boundaries": [0.2, 0.4, 0.8]
       },
       ...
     ]
-  },
-  ...
+  }
 }
 ```
 
-This says that the "Snare" instrument has velocity boundaries at 0.2, 0.4, and 0.8, which corresponds to the four layers in the earlier example.
+(Velocity boundaries can also be set in `CustomMapped` instruments.)
+
+The above specifies that the "Snare" instrument has velocity boundaries at 0.2, 0.4, and 0.8, which corresponds to the four layers in the earlier example.
 
 To disable layer awareness for an instrument, simply use `velocity_boundaries: []`.
 
-The `hydrogen-to-hyjack` utility (see [Creating a new song](#creating-a-new-song)) can automatically populate the `velocity_boundaries` from the instruments in a Hydrogen song.
+The `hydrogen-to-hyjack` utility (see [Creating a new song](#creating-a-new-song)) automatically populates the `velocity_boundaries` from the instruments in a Hydrogen song.
 
-### Snapped editing
+#### Snapped editing
 
-When velocity boundaries are defined for an instrument, Hyjack tries to help you to jump between layers and stay away from the boundaries (solving both problems mentioned above). In particular:
+When velocity boundaries are defined for an instrument, Hyjack tries to help you jump between layers and stay away from the boundaries (solving both problems mentioned above). In particular:
 
   * When inserting a new note, the editor's velocity will snap to the nearest layer midpoint. For example, if the editor is set to velocity 70, the above Snare instrument will snap it to the midpoint of layer 3, which is 60.
   * When adjusting the velocity of an existing note using up/down or page up/page down, the velocity will snap to the nearest layer midpoint as well.
@@ -329,11 +407,11 @@ When velocity boundaries are defined for an instrument, Hyjack tries to help you
 
 ### Note-off
 
-Hyjack only sends note-off in one specific situation: when playing a note with velocity 0. It first selects the note's instrument, so this can be used e.g. to choke a cymbal or to control the length of a bass note.
+Hyjack sends note-off when playing a note with velocity 0. It first selects the note's instrument, so this can be used e.g. to choke a cymbal or to control the length of a bass note. Custom instruments with `auto_stop_note` enabled also send note-off before their next note, as described in [Custom instrument mappings](#custom-instrument-mappings).
 
 When using Hydrogen as synthesizer, make sure its "Ignore Note-Off" setting is disabled. Otherwise it will ignore note-off messages from Hyjack.
 
-For ordinary notes (i.e. velocity greater than 0), Hyjack does not send note-off messages. This is usually good for drums, because:
+For ordinary notes (i.e. velocity greater than 0), without custom auto-stop enabled, Hyjack does not send note-off messages. This is usually good for drums, because:
 
   * Drums typically have short decay times
   * Multiple sequential hits on the same drum should overlap naturally
@@ -384,3 +462,4 @@ About the conversion:
   * Notes advanced before the start of the song are placed at the start, as in Hyjack playback.
   * Notes due at or beyond the end are placed at the last tick.
   * Velocity-zero notes become Hydrogen note-off events.
+  * Custom instruments with `auto_stop_note` enabled have additional requirements for their Hydrogen targets. See [auto-stop in Hydrogen export](./operation.md#auto-stop-in-hydrogen-export).

@@ -54,6 +54,7 @@ pub(crate) const DELETE_LAST_SONG_PATTERN_ERROR: &str =
 /// }
 /// ```
 #[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AppState {
   hyjack_version: String,
   song_title: String,
@@ -1149,6 +1150,60 @@ mod tests {
   }
 
   #[test]
+  fn song_objects_reject_unknown_fields() {
+    let song: serde_json::Value = serde_json::from_str(include_str!("../tests/test.json")).unwrap();
+    for path in [
+      "",
+      "/pattern_defaults",
+      "/patterns/0",
+      "/patterns/0/tracks/0",
+      "/patterns/0/tracks/0/notes/0",
+      "/sequence",
+      "/focus",
+    ] {
+      let mut invalid = song.clone();
+      invalid
+        .pointer_mut(path)
+        .unwrap()
+        .as_object_mut()
+        .unwrap()
+        .insert("unexpected".to_owned(), serde_json::json!(true));
+      assert!(
+        serde_json::from_value::<AppState>(invalid.clone()).is_err(),
+        "accepted unexpected field at {path}"
+      );
+      let file = tempfile::NamedTempFile::new().unwrap();
+      std::fs::write(file.path(), invalid.to_string()).unwrap();
+      assert!(
+        AppState::load_from_file(file.path()).is_err(),
+        "loaded unexpected field at {path}"
+      );
+    }
+
+    let mut invalid = song;
+    invalid["history"] = serde_json::json!({});
+    assert!(serde_json::from_value::<AppState>(invalid).is_err());
+  }
+
+  #[test]
+  fn song_optional_fields_remain_optional() {
+    let mut song: serde_json::Value =
+      serde_json::from_str(include_str!("../tests/test.json")).unwrap();
+    song["sequence"]
+      .as_object_mut()
+      .unwrap()
+      .remove("loop_region");
+    song["patterns"][0]["tracks"][0]["notes"][0]
+      .as_object_mut()
+      .unwrap()
+      .remove("effect");
+    let state: AppState = serde_json::from_value(song).unwrap();
+    let serialized = serde_json::to_value(state).unwrap();
+    assert!(serialized["sequence"]["loop_region"].is_null());
+    assert!(serialized["patterns"][0]["tracks"][0]["notes"][0]["effect"].is_null());
+  }
+
+  #[test]
   fn element_target_resolves_selection_or_cursor_without_persisting_it() {
     let mut state = test_state();
     state.patterns[0].num_rows = NonZero::new(4).unwrap();
@@ -1782,6 +1837,46 @@ mod tests {
     assert_eq!(
       serde_json::to_value(&state).unwrap()["patterns"][0]["tracks"][0]["notes"],
       expected
+    );
+  }
+
+  #[test]
+  fn saving_song_keeps_pitch_mappings_on_one_line_and_round_trips() {
+    let path = temporary_song_path("save-compact-mappings");
+    let mut state = test_state();
+    let instruments = serde_json::json!({
+      "CustomMapped": [
+        {
+          "name": "Mapped",
+          "velocity_boundaries": [],
+          "auto_stop_note": false,
+          "mappings": [
+            {"input_max": 27, "target_instrument": 0, "output_start": 36},
+            {"input_min": 28, "input_max": 29, "target_instrument": 1, "output_start": 36},
+            {"input_min": 30, "target_instrument": 2, "output_start": 0}
+          ]
+        },
+        {"name": "Empty", "velocity_boundaries": [], "auto_stop_note": false, "mappings": []}
+      ]
+    });
+    state.instruments = serde_json::from_value(instruments.clone()).unwrap();
+
+    state.save_to_file(&path).unwrap();
+    let json = std::fs::read_to_string(&path).unwrap();
+    let loaded = AppState::load_from_file(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+
+    assert!(json.contains(
+      r#""mappings": [
+          {"input_max":27, "target_instrument":0, "output_start":36},
+          {"input_min":28, "input_max":29, "target_instrument":1, "output_start":36},
+          {"input_min":30, "target_instrument":2, "output_start":0}
+        ]"#
+    ));
+    assert!(json.contains(r#""mappings": []"#));
+    assert_eq!(
+      serde_json::to_value(&loaded.instruments).unwrap(),
+      instruments
     );
   }
 
@@ -2736,6 +2831,40 @@ mod tests {
     assert_eq!(focused_velocity(&state), Velocity(55));
     state.adjust_focused_note(true, true);
     assert_eq!(focused_velocity(&state), Velocity(60));
+  }
+
+  #[test]
+  fn custom_instrument_velocity_editing_uses_each_notes_boundaries() {
+    let mut state = test_state();
+    state.instruments = serde_json::from_value(serde_json::json!({
+      "CustomMapped": [
+        {
+          "name": "Continuous",
+          "velocity_boundaries": [],
+          "auto_stop_note": false,
+          "mappings": [{ "target_instrument": 0, "output_start": 0 }]
+        },
+        {
+          "name": "Layered",
+          "velocity_boundaries": [0.2, 0.4, 0.8],
+          "auto_stop_note": false,
+          "mappings": [{ "target_instrument": 1, "output_start": 0 }]
+        }
+      ]
+    }))
+    .unwrap();
+    state.focus.track_column = TrackColumn::Velocity;
+    for (instrument, expected) in [(0, 71), (1, 90)] {
+      state.set_focused_note(Note {
+        octave: Octave(3),
+        semitone: Semitone(0),
+        instrument: InstrumentIndex(instrument),
+        velocity: Velocity(70),
+        effect: None,
+      });
+      state.adjust_focused_note(true, true);
+      assert_eq!(focused_velocity(&state), Velocity(expected));
+    }
   }
 
   #[test]

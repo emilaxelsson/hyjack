@@ -170,7 +170,9 @@ mod tests {
 
   fn parse_instruments(xml: &str) -> Vec<InstrumentMetadata> {
     let state = convert(xml).unwrap();
-    let Instruments::DirectMapped(instruments) = state.instruments();
+    let Instruments::DirectMapped(instruments) = state.instruments() else {
+      panic!("Hydrogen import should use direct mappings");
+    };
     instruments.clone()
   }
 
@@ -179,7 +181,9 @@ mod tests {
     let state = convert(include_str!("../../examples/GMRockKit_template.h2song")).unwrap();
     assert_eq!(state.song_title(), "Untitled Song");
     assert_eq!(state.initial_bpm().get(), 120);
-    let Instruments::DirectMapped(instruments) = state.instruments();
+    let Instruments::DirectMapped(instruments) = state.instruments() else {
+      panic!("Hydrogen import should use direct mappings");
+    };
     assert_eq!(instruments.len(), 18);
     assert_eq!(instruments[0].name.0, "Kick");
     assert!(instruments[0].velocity_boundaries.is_empty());

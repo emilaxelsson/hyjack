@@ -1,9 +1,9 @@
 use std::num::{NonZero, NonZeroU8};
 
-use serde::{Deserialize, Serialize, Serializer};
+use serde::{Deserialize, Serialize};
 
 use crate::state::instruments::InstrumentIndex;
-use crate::utils::{Adjustable, TwoDigits, sub_one, to_spaced_raw_value};
+use crate::utils::{Adjustable, TwoDigits, serialize_spaced_items, sub_one};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -59,6 +59,7 @@ impl Adjustable for Velocity {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Note {
   pub octave: Octave,
   pub semitone: Semitone,
@@ -200,24 +201,14 @@ impl Adjustable for Note {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Track {
-  #[serde(serialize_with = "serialize_notes")]
+  #[serde(serialize_with = "serialize_spaced_items")]
   pub notes: Vec<Option<Slot>>,
 }
 
-fn serialize_notes<S>(notes: &[Option<Slot>], serializer: S) -> Result<S::Ok, S::Error>
-where
-  S: Serializer,
-{
-  let notes = notes
-    .iter()
-    .map(to_spaced_raw_value)
-    .collect::<Result<Vec<_>, _>>()
-    .map_err(serde::ser::Error::custom)?;
-  notes.serialize(serializer)
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Pattern {
   pub title: String,
   pub tracks: Vec<Track>,
@@ -226,6 +217,7 @@ pub struct Pattern {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PatternDefaults {
   pub num_rows: NonZero<usize>,
   pub rows_per_beat: NonZeroU8,
@@ -266,6 +258,7 @@ impl TrackColumn {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Focus {
   pub row_index: usize,
   pub track_index: usize,

@@ -356,6 +356,15 @@ mod tests {
     assert_rejected(&document.to_string());
   }
 
+  #[test]
+  fn rejects_unknown_note_fields_in_clipboard() {
+    let note = json!({
+      "octave": 3, "semitone": 0, "instrument": 0, "velocity": 50, "Delay": 20
+    });
+    let document = json!({"format": FORMAT, "version": VERSION, "rows": [[note]]});
+    assert_rejected(&document.to_string());
+  }
+
   fn song() -> AppState {
     let mut state: AppState = serde_json::from_str(include_str!("../../tests/test.json")).unwrap();
     *state.sequence_focus_mut() = 0;

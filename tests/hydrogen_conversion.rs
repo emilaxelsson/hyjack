@@ -55,7 +55,9 @@ fn converter_writes_a_loadable_stub() {
   assert_eq!(state.song_title(), "Untitled Song");
   assert_eq!(state.get_current_pattern().title, "Pattern 1");
   assert!(state.get_current_pattern().tracks.is_empty());
-  let Instruments::DirectMapped(instruments) = state.instruments();
+  let Instruments::DirectMapped(instruments) = state.instruments() else {
+    panic!("Hydrogen import should use direct mappings");
+  };
   assert_eq!(instruments.len(), 18);
   assert!(instruments[0].velocity_boundaries.is_empty());
 }
@@ -68,7 +70,9 @@ fn converter_imports_layers_with_multiple_samples() {
   )));
   assert_eq!(state.song_title(), "Untitled Song");
   assert_eq!(state.initial_bpm().get(), 120);
-  let Instruments::DirectMapped(instruments) = state.instruments();
+  let Instruments::DirectMapped(instruments) = state.instruments() else {
+    panic!("Hydrogen import should use direct mappings");
+  };
   assert_eq!(instruments.len(), 2);
   assert_eq!(instruments[0].name.0, "Kick");
   assert_eq!(
@@ -172,6 +176,88 @@ fn failed_export_preserves_existing_output() {
   assert!(!output.status.success());
   assert_eq!(fs::read_to_string(template).unwrap(), "not valid XML");
   assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn failed_custom_mapping_export_reports_context_and_preserves_output() {
+  let directory = tempfile::tempdir().unwrap();
+  let input = directory.path().join("input.json");
+  let destination = directory.path().join("output.h2song");
+  let original: serde_json::Value = serde_json::from_str(include_str!("test.json")).unwrap();
+  for (instrument_index, mappings, expected) in [
+    (
+      0,
+      serde_json::json!([{ "input_max": 35, "target_instrument": 0, "output_start": 0 }]),
+      "no mapping for pitch 36",
+    ),
+    (
+      1,
+      serde_json::json!([{ "target_instrument": 0, "output_start": 0 }]),
+      "custom instrument 1 is not configured",
+    ),
+    (
+      0,
+      serde_json::json!([{ "target_instrument": 127, "output_start": 0 }]),
+      "no template instrument at index 127",
+    ),
+  ] {
+    let mut song = original.clone();
+    song["patterns"][0]["tracks"][0]["notes"][0]["instrument"] = instrument_index.into();
+    song["instruments"] = serde_json::json!({
+      "CustomMapped": [{
+        "name": "Kit", "velocity_boundaries": [], "auto_stop_note": false, "mappings": mappings
+      }]
+    });
+    fs::write(&input, song.to_string()).unwrap();
+    fs::write(&destination, "original output").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_hyjack-to-hydrogen"))
+      .arg(&input)
+      .arg("-t")
+      .arg(EXAMPLE_TEMPLATE)
+      .arg("-o")
+      .arg(&destination)
+      .output()
+      .unwrap();
+    assert!(!output.status.success());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("pattern \"Intro A\", row 0"), "{error}");
+    assert!(error.contains(expected), "{error}");
+    assert_eq!(fs::read_to_string(&destination).unwrap(), "original output");
+  }
+}
+
+#[test]
+fn unrepresentable_auto_stop_preserves_existing_output() {
+  let directory = tempfile::tempdir().unwrap();
+  let input = directory.path().join("input.json");
+  let destination = directory.path().join("output.h2song");
+  let mut song: serde_json::Value = serde_json::from_str(include_str!("test.json")).unwrap();
+  song["instruments"] = serde_json::json!({
+    "CustomMapped": [{
+      "name": "Kit",
+      "velocity_boundaries": [],
+      "auto_stop_note": true,
+      "mappings": [{ "target_instrument": 0, "output_start": 0 }]
+    }]
+  });
+  let first = serde_json::json!({
+    "octave": 3, "semitone": 0, "instrument": 0, "velocity": 75, "effect": null
+  });
+  song["patterns"][0]["tracks"] = serde_json::json!([{ "notes": [first, first] }]);
+  song["sequence"]["end_of_song"] = 0.into();
+  fs::write(&input, song.to_string()).unwrap();
+  fs::write(&destination, "original output").unwrap();
+  let output = Command::new(env!("CARGO_BIN_EXE_hyjack-to-hydrogen"))
+    .arg(&input)
+    .arg("-t")
+    .arg(EXAMPLE_TEMPLATE)
+    .arg("-o")
+    .arg(&destination)
+    .output()
+    .unwrap();
+  assert!(!output.status.success());
+  assert!(String::from_utf8_lossy(&output.stderr).contains("enable isStopNote"));
+  assert_eq!(fs::read_to_string(destination).unwrap(), "original output");
 }
 
 #[test]
