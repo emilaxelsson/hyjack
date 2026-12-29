@@ -197,35 +197,3 @@ Empty boundaries select full velocity resolution; nonempty boundaries select the
 existing layered velocity behavior and require exactly one mapping interval.
 Validate custom configuration on every deserialization path and report actionable
 errors. Neither the mappings nor their configuration are exposed in the TUI.
-
-## Status
-
-- Step 1: Complete — JSON representation and resolution rules defined above.
-- Step 2: Complete — implemented validated custom instrument mappings and shared resolution,
-  including metadata lookup and velocity handling. Build, formatting, Clippy, and tests passed.
-- Step 3: Complete — applied shared resolution to playback and note preview, including
-  note-off messages, resolved-program caching, and mapping errors. Build, formatting,
-  Clippy, and tests passed.
-- Step 4: Complete — Hydrogen export resolves mapped programs and pitches, reports
-  missing mappings or template instruments with pattern and row context, and preserves
-  output on failure. Build, formatting, Clippy, and tests passed.
-- Step 5: Complete — documented custom mappings and verified the existing coverage,
-  adding an editor-level test for mixed velocity behavior. Build, formatting, Clippy,
-  and tests passed.
-- Step 6: Complete — added the required custom-instrument auto-stop flag and JSON
-  validation and round-trip tests. Build, formatting, Clippy, and tests passed.
-- Step 7: Complete — stop previous notes during playback and preview, retaining
-  per-instrument tracking across seeks and stop/start transitions and handling
-  explicit note-offs. Build, formatting, Clippy, and tests passed.
-- Step 8: Complete — documented auto-stop playback and preview behavior and verified
-  enabled and disabled instruments, JSON validation and round trips, mapped targets,
-  explicit note-offs, lifecycle changes, and preview. Build, formatting, Clippy,
-  and tests passed.
-- Step 9: Complete — export auto-stop note-offs across pattern occurrences, reject
-  Hydrogen ordering and note-isolation limitations, and preserve output on failure.
-  Build, formatting, Clippy, and tests passed.
-- Step 10: Complete — use template-enabled Hydrogen auto-stop for same-target
-  retriggers, preserve cross-target note-offs, and reject shared-target and timing
-  conflicts. Build, formatting, Clippy, and tests passed.
-
-No steps remain.
