@@ -54,6 +54,7 @@ pub(crate) const DELETE_LAST_SONG_PATTERN_ERROR: &str =
 /// }
 /// ```
 #[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AppState {
   hyjack_version: String,
   song_title: String,
@@ -1146,6 +1147,60 @@ mod tests {
     let loaded = AppState::load_from_file(&path).unwrap();
     std::fs::remove_file(path).unwrap();
     loaded
+  }
+
+  #[test]
+  fn song_objects_reject_unknown_fields() {
+    let song: serde_json::Value = serde_json::from_str(include_str!("../tests/test.json")).unwrap();
+    for path in [
+      "",
+      "/pattern_defaults",
+      "/patterns/0",
+      "/patterns/0/tracks/0",
+      "/patterns/0/tracks/0/notes/0",
+      "/sequence",
+      "/focus",
+    ] {
+      let mut invalid = song.clone();
+      invalid
+        .pointer_mut(path)
+        .unwrap()
+        .as_object_mut()
+        .unwrap()
+        .insert("unexpected".to_owned(), serde_json::json!(true));
+      assert!(
+        serde_json::from_value::<AppState>(invalid.clone()).is_err(),
+        "accepted unexpected field at {path}"
+      );
+      let file = tempfile::NamedTempFile::new().unwrap();
+      std::fs::write(file.path(), invalid.to_string()).unwrap();
+      assert!(
+        AppState::load_from_file(file.path()).is_err(),
+        "loaded unexpected field at {path}"
+      );
+    }
+
+    let mut invalid = song;
+    invalid["history"] = serde_json::json!({});
+    assert!(serde_json::from_value::<AppState>(invalid).is_err());
+  }
+
+  #[test]
+  fn song_optional_fields_remain_optional() {
+    let mut song: serde_json::Value =
+      serde_json::from_str(include_str!("../tests/test.json")).unwrap();
+    song["sequence"]
+      .as_object_mut()
+      .unwrap()
+      .remove("loop_region");
+    song["patterns"][0]["tracks"][0]["notes"][0]
+      .as_object_mut()
+      .unwrap()
+      .remove("effect");
+    let state: AppState = serde_json::from_value(song).unwrap();
+    let serialized = serde_json::to_value(state).unwrap();
+    assert!(serialized["sequence"]["loop_region"].is_null());
+    assert!(serialized["patterns"][0]["tracks"][0]["notes"][0]["effect"].is_null());
   }
 
   #[test]

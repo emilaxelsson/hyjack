@@ -59,6 +59,7 @@ impl Adjustable for Velocity {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Note {
   pub octave: Octave,
   pub semitone: Semitone,
@@ -200,12 +201,14 @@ impl Adjustable for Note {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Track {
   #[serde(serialize_with = "serialize_spaced_items")]
   pub notes: Vec<Option<Slot>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Pattern {
   pub title: String,
   pub tracks: Vec<Track>,
@@ -214,6 +217,7 @@ pub struct Pattern {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PatternDefaults {
   pub num_rows: NonZero<usize>,
   pub rows_per_beat: NonZeroU8,
@@ -254,6 +258,7 @@ impl TrackColumn {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Focus {
   pub row_index: usize,
   pub track_index: usize,

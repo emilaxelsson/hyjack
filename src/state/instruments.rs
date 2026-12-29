@@ -36,6 +36,7 @@ impl Adjustable for InstrumentIndex {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct InstrumentMetadata {
   /// Used for display purposes only.
   pub name: InstrumentName,
@@ -71,14 +72,16 @@ pub struct CustomInstrument {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct CustomInstrumentData {
-  #[serde(flatten)]
-  metadata: InstrumentMetadata,
+  name: InstrumentName,
+  velocity_boundaries: Vec<f64>,
   auto_stop_note: bool,
   mappings: Vec<PitchMapping>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct PitchMapping {
   #[serde(default, skip_serializing_if = "Option::is_none")]
   input_min: Option<u8>,
@@ -124,8 +127,8 @@ impl PitchMapping {
 
 impl CustomInstrumentData {
   fn validate(&self) -> Result<()> {
-    let name = &self.metadata.name.0;
-    let boundaries = &self.metadata.velocity_boundaries;
+    let name = &self.name.0;
+    let boundaries = &self.velocity_boundaries;
     ensure!(
       boundaries
         .iter()
@@ -160,7 +163,10 @@ impl TryFrom<CustomInstrumentData> for CustomInstrument {
   fn try_from(data: CustomInstrumentData) -> Result<Self> {
     data.validate()?;
     Ok(Self {
-      metadata: data.metadata,
+      metadata: InstrumentMetadata {
+        name: data.name,
+        velocity_boundaries: data.velocity_boundaries,
+      },
       auto_stop_note: data.auto_stop_note,
       mappings: data.mappings,
     })
@@ -368,6 +374,43 @@ mod tests {
       json["CustomMapped"][0]["auto_stop_note"] = invalid;
       assert!(serde_json::from_value::<Instruments>(json.clone()).is_err());
     }
+  }
+
+  #[test]
+  fn instrument_objects_reject_unknown_fields() {
+    let mut direct = json!({
+      "DirectMapped": [{
+        "name": "Direct",
+        "velocity_boundaries": [],
+        "mappings": []
+      }]
+    });
+    let mut custom = custom_instruments();
+    custom["CustomMapped"][0]["unexpected"] = json!(true);
+    let mut mapping = custom_instruments();
+    mapping["CustomMapped"][0]["mappings"][0]["unexpected"] = json!(true);
+
+    for (invalid, field) in [
+      (&direct, "mappings"),
+      (&custom, "unexpected"),
+      (&mapping, "unexpected"),
+    ] {
+      let error = serde_json::from_value::<Instruments>(invalid.clone())
+        .err()
+        .unwrap();
+      assert!(error.to_string().contains(field), "{error}");
+      let error = serde_json::from_str::<Instruments>(&invalid.to_string())
+        .err()
+        .unwrap();
+      assert!(error.to_string().contains(field), "{error}");
+    }
+
+    direct["DirectMapped"][0]
+      .as_object_mut()
+      .unwrap()
+      .remove("mappings");
+    let instruments: Instruments = serde_json::from_value(direct.clone()).unwrap();
+    assert_eq!(serde_json::to_value(instruments).unwrap(), direct);
   }
 
   #[test]

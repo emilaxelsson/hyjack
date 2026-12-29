@@ -88,3 +88,9 @@ In the template's XML, the setting is `isStopNote`. A missing or empty value is 
 Hydrogen note-offs and auto-stop release all sounding notes on the target instrument, not just one pitch. If two Hyjack instruments map to the same Hydrogen instrument, one of them can therefore stop the other's notes. Hydrogen also does not guarantee the order of events at the same tick.
 
 Due to these limitations, the Hydrogen export reports an error when it cannot preserve the notes' behavior, for example when a stop would affect another sounding note or simultaneous events have an ambiguous order. For these checks, notes may be considered sounding until a matching note-off, even if their samples have already decayed.
+
+
+
+## JSON representation
+
+When loading a song, Hyjack rejects unknown fields, including in patterns, notes, sequence, and focus. A song containing fields added by a newer version may therefore require that version to open.
