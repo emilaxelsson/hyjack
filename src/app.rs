@@ -16,7 +16,7 @@ use crate::state::edit::{ElementEdit, Event as EditEvent, SequenceEdit};
 use crate::state::editor_settings::EditorSettingFocus;
 use crate::state::instruments::InstrumentIndex;
 use crate::state::pattern::{
-  Effect, NoteEffect, PatternPosition, Semitone, SongEffect, TrackColumn,
+  Effect, Note, NoteEffect, Octave, PatternPosition, Semitone, SongEffect, TrackColumn,
 };
 use crate::state::{AppState, DELETE_LAST_SONG_PATTERN_ERROR};
 use crate::terminal::TerminalSession;
@@ -135,22 +135,27 @@ fn pattern_title_dialog(state: &AppState) -> InputDialog<AppState> {
   }
 }
 
-fn note_key_to_semitone(ch: char) -> Option<Semitone> {
-  match ch.to_ascii_lowercase() {
-    'a' => Some(Semitone(0)),
-    'w' => Some(Semitone(1)),
-    's' => Some(Semitone(2)),
-    'e' => Some(Semitone(3)),
-    'd' => Some(Semitone(4)),
-    'f' => Some(Semitone(5)),
-    't' => Some(Semitone(6)),
-    'g' => Some(Semitone(7)),
-    'y' => Some(Semitone(8)),
-    'h' => Some(Semitone(9)),
-    'u' => Some(Semitone(10)),
-    'j' => Some(Semitone(11)),
-    _ => None,
-  }
+fn note_key_to_pitch(ch: char) -> Option<(Semitone, i16)> {
+  let pitch = match ch.to_ascii_lowercase() {
+    'a' => 0,
+    'w' => 1,
+    's' => 2,
+    'e' => 3,
+    'd' => 4,
+    'f' => 5,
+    't' => 6,
+    'g' => 7,
+    'y' => 8,
+    'h' => 9,
+    'u' => 10,
+    'j' => 11,
+    'k' => 12,
+    'o' => 13,
+    'l' => 14,
+    'p' => 15,
+    _ => return None,
+  };
+  Some((Semitone(pitch % 12), i16::from(pitch / 12)))
 }
 
 fn can_type_note(modifiers: KeyModifiers) -> bool {
@@ -538,9 +543,23 @@ fn handle_edit_pattern_event(
         handled = true;
       }
     }
-    KeyCode::Char(ch) if can_type_note(key.modifiers) => {
-      if let Some(semitone) = note_key_to_semitone(ch) {
+    KeyCode::Char(ch)
+      if !key
+        .modifiers
+        .intersects(KeyModifiers::CONTROL | KeyModifiers::SUPER) =>
+    {
+      // Traditional terminals report Shift through the uppercase character.
+      let shifted = key.modifiers.contains(KeyModifiers::SHIFT) || ch.is_ascii_uppercase();
+      let alt = key.modifiers.contains(KeyModifiers::ALT);
+      if (!alt || shifted)
+        && let Some((semitone, key_octave)) = note_key_to_pitch(ch)
+      {
         let mut note = state.editor_settings.make_note(semitone);
+        let modifier_octave = if shifted { if alt { -1 } else { 1 } } else { 0 };
+        note.octave = Octave(
+          (i16::from(note.octave.0) + key_octave + modifier_octave)
+            .clamp(0, i16::from(Note::MAX_OCTAVE)) as u8,
+        );
         note.velocity = state
           .instruments()
           .snap_velocity(note.instrument, note.velocity);
@@ -1821,19 +1840,102 @@ mod tests {
   }
 
   #[test]
-  fn note_key_to_semitone_maps_requested_layout() {
-    assert_eq!(note_key_to_semitone('a'), Some(Semitone(0)));
-    assert_eq!(note_key_to_semitone('w'), Some(Semitone(1)));
-    assert_eq!(note_key_to_semitone('s'), Some(Semitone(2)));
-    assert_eq!(note_key_to_semitone('e'), Some(Semitone(3)));
-    assert_eq!(note_key_to_semitone('d'), Some(Semitone(4)));
-    assert_eq!(note_key_to_semitone('f'), Some(Semitone(5)));
-    assert_eq!(note_key_to_semitone('t'), Some(Semitone(6)));
-    assert_eq!(note_key_to_semitone('g'), Some(Semitone(7)));
-    assert_eq!(note_key_to_semitone('y'), Some(Semitone(8)));
-    assert_eq!(note_key_to_semitone('h'), Some(Semitone(9)));
-    assert_eq!(note_key_to_semitone('u'), Some(Semitone(10)));
-    assert_eq!(note_key_to_semitone('j'), Some(Semitone(11)));
+  fn note_key_to_pitch_maps_requested_layout() {
+    for (pitch, ch) in "awsedftgyhujkolp".chars().enumerate() {
+      assert_eq!(
+        note_key_to_pitch(ch),
+        Some((Semitone((pitch % 12) as u8), (pitch / 12) as i16))
+      );
+    }
+    assert_eq!(note_key_to_pitch('b'), None);
+  }
+
+  #[test]
+  fn note_entry_transposes_keys_without_changing_editor_octave() {
+    for (ch, modifiers, base, expected_octave, semitone) in [
+      ('k', KeyModifiers::NONE, 3, 4, 0),
+      ('o', KeyModifiers::NONE, 3, 4, 1),
+      ('l', KeyModifiers::NONE, 3, 4, 2),
+      ('p', KeyModifiers::NONE, 3, 4, 3),
+      ('P', KeyModifiers::SHIFT, 3, 5, 3),
+      ('P', KeyModifiers::ALT | KeyModifiers::SHIFT, 3, 3, 3),
+      ('a', KeyModifiers::SHIFT, 3, 4, 0),
+      ('A', KeyModifiers::NONE, 3, 4, 0),
+      ('K', KeyModifiers::SHIFT, 3, 5, 0),
+      ('a', KeyModifiers::ALT | KeyModifiers::SHIFT, 3, 2, 0),
+      ('A', KeyModifiers::ALT, 3, 2, 0),
+      ('K', KeyModifiers::ALT | KeyModifiers::SHIFT, 3, 3, 0),
+      ('a', KeyModifiers::ALT | KeyModifiers::SHIFT, 0, 0, 0),
+      ('k', KeyModifiers::ALT | KeyModifiers::SHIFT, 0, 0, 0),
+      (
+        'k',
+        KeyModifiers::NONE,
+        Note::MAX_OCTAVE,
+        Note::MAX_OCTAVE,
+        0,
+      ),
+      (
+        'K',
+        KeyModifiers::ALT | KeyModifiers::SHIFT,
+        Note::MAX_OCTAVE,
+        Note::MAX_OCTAVE,
+        0,
+      ),
+      (
+        'A',
+        KeyModifiers::SHIFT,
+        Note::MAX_OCTAVE,
+        Note::MAX_OCTAVE,
+        0,
+      ),
+    ] {
+      let mut state = minimal_song();
+      state.editor_settings.octave = Octave(base);
+      let mut midi = RecordingMidiSink(Vec::new());
+      let result = handle_edit_pattern_event(
+        &mut state,
+        &mut ScrollViewState::default(),
+        &mut Player::default(),
+        &mut midi,
+        KeyEvent::new(KeyCode::Char(ch), modifiers),
+      )
+      .unwrap();
+      assert!(result.handled, "{ch:?} {modifiers:?}");
+      let note = state.get_current_pattern().get_note(0, 0).unwrap();
+      assert_eq!(
+        (note.octave, note.semitone),
+        (Octave(expected_octave), Semitone(semitone))
+      );
+      assert_eq!(state.editor_settings.octave, Octave(base));
+      assert_eq!(
+        midi.0[1][..2],
+        [MIDI_NOTE_ON, expected_octave * 12 + semitone]
+      );
+    }
+  }
+
+  #[test]
+  fn note_entry_does_not_consume_alt_or_control_shortcuts() {
+    for modifiers in [
+      KeyModifiers::ALT,
+      KeyModifiers::CONTROL,
+      KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+      KeyModifiers::SUPER | KeyModifiers::SHIFT,
+    ] {
+      let mut state = minimal_song();
+      let mut midi = RecordingMidiSink(Vec::new());
+      let result = handle_edit_pattern_event(
+        &mut state,
+        &mut ScrollViewState::default(),
+        &mut Player::default(),
+        &mut midi,
+        KeyEvent::new(KeyCode::Char('a'), modifiers),
+      )
+      .unwrap();
+      assert!(!result.handled);
+      assert!(state.get_current_pattern().get_note(0, 0).is_none());
+      assert!(midi.0.is_empty());
+    }
   }
 
   #[test]

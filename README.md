@@ -161,13 +161,14 @@ When playback is stopped and no input dialog is open:
 The two upper letter rows on the keyboard correspond to notes in the following way:
 
 ```
-C  C# D  D# E  F  F# G  G# A  A# B
-——————————————————————————————————
-   w     e        t     y     u
-a     s     d  f     g     h     j
+C  C# D  D# E  F  F# G  G# A  A# B  C  C# D  D#
+——————————————————————————————————————————————
+   w     e        t     y     u        o     p
+a     s     d  f     g     h     j  k     l
 ```
 
 Pressing one of these keys when the note column is focused will insert the corresponding note. Instrument number and velocity can be set using the digit keys.
+The last four keys are in the next octave. Hold `Shift` to enter a note one octave higher, or `Alt+Shift` for one octave lower. These offsets combine and are limited to the supported octave range (0–8); they do not change the editor's octave setting.
 
 When the effect column is focused:
 
