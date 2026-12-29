@@ -170,6 +170,11 @@ impl Player {
     &mut self.state
   }
 
+  /// Take the most recent mapping warning since the previous call, if any.
+  pub fn take_mapping_warning(&mut self) -> Option<String> {
+    self.output.mapping_warning.take()
+  }
+
   pub fn emit_note_on(
     &mut self,
     instruments: &Instruments,
@@ -448,6 +453,8 @@ struct NoteOutput {
   last_program: Option<u8>,
   /// Last sounding (program, pitch) for each auto-stop Hyjack instrument index.
   sounding: [Option<(u8, u8)>; 256],
+  /// Only the latest warning is retained when several notes are skipped in one tick.
+  mapping_warning: Option<String>,
 }
 
 impl Default for NoteOutput {
@@ -455,6 +462,7 @@ impl Default for NoteOutput {
     Self {
       last_program: None,
       sounding: [None; 256],
+      mapping_warning: None,
     }
   }
 }
@@ -477,7 +485,15 @@ impl NoteOutput {
     preview: bool,
   ) -> Result<()> {
     // Resolve first so an unmapped new note does not interrupt the previous one.
-    let (program, message) = note_message(instruments, note)?;
+    let input_pitch = midi_pitch_from_octave(note.octave, note.semitone);
+    let (program, pitch) = match instruments.resolve(note.instrument, input_pitch) {
+      Ok(mapping) => mapping,
+      Err(error) => {
+        self.mapping_warning = Some(error.to_string());
+        return Ok(());
+      }
+    };
+    let message = note_message(note, pitch);
     let index = usize::from(note.instrument.0);
     let auto_stop = instruments.auto_stop_note(note.instrument);
     let is_note_on = message[0] == (MIDI_NOTE_ON | MIDI_CHANNEL);
@@ -507,16 +523,14 @@ impl NoteOutput {
 }
 
 /// The caller must select the instrument before sending either kind of note message.
-fn note_message(instruments: &Instruments, note: &Note) -> Result<(u8, [u8; 3])> {
-  let input_pitch = midi_pitch_from_octave(note.octave, note.semitone);
-  let (program, pitch) = instruments.resolve(note.instrument, input_pitch)?;
+fn note_message(note: &Note, pitch: u8) -> [u8; 3] {
   let velocity = note.midi_velocity();
   let status = if velocity == 0 {
     MIDI_NOTE_OFF
   } else {
     MIDI_NOTE_ON
   };
-  Ok((program, [status | MIDI_CHANNEL, pitch, velocity]))
+  [status | MIDI_CHANNEL, pitch, velocity]
 }
 
 fn row_duration(bpm: NonZeroU8, rows_per_beat: NonZeroU8) -> Duration {
@@ -724,6 +738,13 @@ mod tests {
     note.semitone = Semitone(semitone);
     note.instrument = InstrumentIndex(instrument);
     Slot::Note(note)
+  }
+
+  fn assert_mapping_warning(player: &mut Player, message: &str) {
+    let warning = player
+      .take_mapping_warning()
+      .expect("expected mapping warning");
+    assert!(warning.contains(message), "unexpected warning: {warning}");
   }
 
   fn delay_effect(value: i8) -> Effect {
@@ -2129,11 +2150,10 @@ mod tests {
     player.start(&state, &mut midi, now).unwrap();
     let mut unmapped = test_note(None);
     unmapped.semitone = Semitone(2);
-    assert!(
-      player
-        .emit_note_on(state.instruments(), &unmapped, &mut midi)
-        .is_err()
-    );
+    player
+      .emit_note_on(state.instruments(), &unmapped, &mut midi)
+      .unwrap();
+    assert_mapping_warning(&mut player, "no mapping for pitch 38");
     player
       .tick(&state, &mut midi, now + Duration::from_millis(125))
       .unwrap();
@@ -2170,15 +2190,12 @@ mod tests {
     );
 
     note.semitone = Semitone(2);
-    let error = player
-      .emit_note_on(&instruments, &note, &mut midi)
-      .unwrap_err();
-    assert!(error.to_string().contains("no mapping for pitch 38"));
+    player.emit_note_on(&instruments, &note, &mut midi).unwrap();
+    assert_mapping_warning(&mut player, "no mapping for pitch 38");
     note.instrument = InstrumentIndex(2);
-    let error = player
-      .emit_note_on(&instruments, &note, &mut midi)
-      .unwrap_err();
-    assert!(error.to_string().contains("not configured"));
+    player.emit_note_on(&instruments, &note, &mut midi).unwrap();
+    assert_mapping_warning(&mut player, "not configured");
+    assert!(player.take_mapping_warning().is_none());
     assert_eq!(midi.0.len(), 4);
   }
 
@@ -2229,22 +2246,51 @@ mod tests {
   }
 
   #[test]
-  fn playback_propagates_missing_mapping_at_scheduled_time() {
+  fn playback_skips_missing_mappings_at_start_and_scheduled_time_and_keeps_looping() {
     let mut state = minimal_song();
     *state.test_instruments_mut() = custom_instruments();
-    state.test_patterns_mut()[0].tracks = vec![Track {
-      notes: vec![Some(pitched_note(2, 0, Some(40)))],
-    }];
+    state.test_patterns_mut()[0].tracks = vec![
+      Track {
+        notes: vec![Some(pitched_note(2, 0, None))],
+      },
+      Track {
+        notes: vec![Some(pitched_note(0, 0, None))],
+      },
+      Track {
+        notes: vec![Some(pitched_note(0, 2, Some(40)))],
+      },
+      Track {
+        notes: vec![Some(pitched_note(1, 0, Some(40)))],
+      },
+    ];
     let mut midi = RecordingMidiSink(Vec::new());
     let mut player = Player::default();
     let now = Instant::now();
     player.start(&state, &mut midi, now).unwrap();
-
-    let error = player
+    assert_mapping_warning(&mut player, "no mapping for pitch 38");
+    assert_eq!(
+      midi.0,
+      vec![vec![MIDI_PROGRAM_CHANGE, 5], vec![MIDI_NOTE_ON, 60, 64]]
+    );
+    // A 40% delay in the 125 ms row schedules both delayed notes at 50 ms.
+    player
       .tick(&state, &mut midi, now + Duration::from_millis(50))
-      .unwrap_err();
-    assert!(error.to_string().contains("no mapping for pitch 38"));
-    assert!(midi.0.is_empty());
+      .unwrap();
+    assert_mapping_warning(&mut player, "not configured");
+    assert_eq!(
+      &midi.0[2..],
+      &[vec![MIDI_PROGRAM_CHANGE, 7], vec![MIDI_NOTE_ON, 72, 64]]
+    );
+    // The next loop repeats the immediate notes at 125 ms and delayed notes at 175 ms.
+    player
+      .tick(&state, &mut midi, now + Duration::from_millis(175))
+      .unwrap();
+    assert_mapping_warning(&mut player, "not configured");
+    assert_eq!(midi.0.len(), 8);
+    assert_eq!(
+      player.next_deadline(),
+      Some(now + Duration::from_millis(250))
+    );
   }
 
   #[test]

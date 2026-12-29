@@ -622,6 +622,16 @@ mod tests {
     }
   }
 
+  fn assert_player_warning(player: &mut Player, message: &str) {
+    let banner = take_player_banner(player).expect("expected mapping warning banner");
+    assert!(
+      banner.text.contains(message),
+      "unexpected banner: {}",
+      banner.text
+    );
+    assert_eq!(banner.style, ERROR_BANNER_STYLE);
+  }
+
   fn edit_pattern_key(state: &mut AppState, key: KeyEvent) {
     handle_edit_pattern_event(
       state,
@@ -2960,7 +2970,7 @@ mod tests {
   }
 
   #[test]
-  fn inserting_custom_mapped_note_previews_resolved_pitch_and_rejects_unmapped() {
+  fn inserting_custom_mapped_note_previews_resolved_pitch_and_warns_for_unmapped() {
     let mut state = minimal_song();
     *state.test_instruments_mut() = serde_json::from_value(serde_json::json!({
       "CustomMapped": [{
@@ -2992,21 +3002,69 @@ mod tests {
       Semitone(0)
     );
 
-    let error = handle_edit_pattern_event(
+    handle_edit_pattern_event(
       &mut state,
       &mut scroll,
       &mut player,
       &mut midi,
       KeyEvent::from(KeyCode::Char('w')),
     )
-    .err()
     .unwrap();
-    assert!(error.to_string().contains("no mapping for pitch 37"));
+    assert_player_warning(&mut player, "no mapping for pitch 37");
+    assert!(take_player_banner(&mut player).is_none());
     assert_eq!(midi.0.len(), 2);
     assert_eq!(
       state.get_current_pattern().get_note(0, 0).unwrap().semitone,
-      Semitone(0)
+      Semitone(1)
     );
+  }
+
+  #[test]
+  fn playback_mapping_warnings_become_banners_on_start_tick_and_seek() {
+    let mut state = navigation_song();
+    *state.test_instruments_mut() = serde_json::from_value(serde_json::json!({
+      "CustomMapped": [{
+        "name": "Unmapped",
+        "velocity_boundaries": [],
+        "auto_stop_note": false,
+        "mappings": []
+      }]
+    }))
+    .unwrap();
+    let mut player = Player::default();
+    let mut midi = RecordingMidiSink(Vec::new());
+    let now = Instant::now();
+    player.start(&state, &mut midi, now).unwrap();
+    assert_player_warning(&mut player, "no mapping for pitch 36");
+
+    // The second row is due after 125 ms at the song's initial tempo.
+    let mode = UIMode::Player {
+      previous_mode: Box::new(UIMode::EditPattern),
+    };
+    assert_eq!(
+      poll_and_process_playback(
+        &mode,
+        &state,
+        &mut player,
+        &mut midi,
+        || now + Duration::from_millis(125),
+        |_| Ok(false),
+      )
+      .unwrap(),
+      (false, true)
+    );
+    assert_player_warning(&mut player, "pitch 37");
+
+    player_key_event(
+      &mut state,
+      &mut player,
+      &mut midi,
+      KeyEvent::from(KeyCode::Home),
+      Path::new("song.json"),
+      now + Duration::from_millis(125),
+    );
+    assert_player_warning(&mut player, "pitch 36");
+    assert!(midi.0.is_empty());
   }
 
   #[test]
@@ -5002,6 +5060,12 @@ fn confirm_and_delete_pattern(
   Ok((ViewportSync::PatternAndSequence, None))
 }
 
+fn take_player_banner(player: &mut Player) -> Option<Banner> {
+  player
+    .take_mapping_warning()
+    .map(|warning| Banner::with_timeout(warning, ERROR_BANNER_STYLE, BANNER_TIMEOUT))
+}
+
 enum QuitOutcome {
   Quit,
   Cancel,
@@ -5058,6 +5122,9 @@ pub fn run_app(
   loop {
     if banner.as_ref().is_some_and(Banner::is_expired) {
       banner = None;
+    }
+    if let Some(warning) = take_player_banner(&mut player) {
+      banner = Some(warning);
     }
 
     terminal.draw(|frame| {

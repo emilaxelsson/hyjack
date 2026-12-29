@@ -343,7 +343,7 @@ In the above example, the "Snare" instrument maps pitches *unchanged*, while "Ba
 
 Every custom-mapped instrument requires a Boolean `auto_stop_note` field. When true, playback and note preview stop that Hyjack instrument's previous sounding note before playing its next note. We cannot rely on Hydrogen's auto-stop note feature for this, because it only works within a single Hydrogen instrument.
 
-Invalid mappings are rejected when loading the song. Playback, note preview, and Hydrogen export report an error for an unmapped pitch or missing custom instrument. Export also reports a missing template instrument without replacing the output.
+Invalid mappings are rejected when loading the song. Playback and note preview skip unmapped pitches or missing custom instruments and show a warning banner. Hydrogen export treats unmapped pitches as errors.
 
 ### Layered velocity
 

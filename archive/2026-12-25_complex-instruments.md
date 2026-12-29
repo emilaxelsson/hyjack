@@ -134,6 +134,10 @@ simultaneous events, rather than silently exporting incorrect behavior.
       note-offs, pattern boundaries, and repeated patterns. Update the README and run
       `cargo build`, `cargo +nightly fmt`, `cargo clippy`, and `cargo test`.
 
+**Later change:** Playback and note preview now skip notes with missing mappings or
+custom instruments and show a warning banner instead of failing. Hydrogen export
+still fails on these errors. The `play_note` helper extraction does not change behavior.
+
 
 
 ## JSON representation and resolution rules
