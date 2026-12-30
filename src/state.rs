@@ -394,6 +394,9 @@ impl AppState {
 
   /// Prepare and apply an edit, returning its transaction when it changed the document.
   pub fn execute(&mut self, command: Command) -> Result<Option<Transaction>> {
+    if matches!(command, Command::EditInstrumentState { .. }) {
+      self.end_slot_edit_group();
+    }
     let mut transaction = command.prepare(self)?;
     if let Some(transaction) = &mut transaction {
       self.apply_prepared_transaction(transaction)?;

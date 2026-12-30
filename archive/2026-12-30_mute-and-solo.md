@@ -117,4 +117,9 @@ Implementation:
 - Step 1: complete. Instrument states are persistent, legacy instruments default
   to `On`, and shared indexed audibility rules are covered by tests. Validated
   with `cargo build`, `cargo +nightly fmt`, `cargo clippy`, and `cargo test`.
-- Steps 2–6: remaining.
+- Step 2: complete. Instrument state edits and toggles use reversible, atomic
+  history transactions, end active slot-edit groups, and preserve no-op and
+  invalid-request history. Validated with `cargo build`, `cargo +nightly fmt`,
+  `cargo clippy`, and `cargo test`. Opening the list will end a slot-edit group
+  when the list is introduced in step 5.
+- Steps 3–6: remaining.
