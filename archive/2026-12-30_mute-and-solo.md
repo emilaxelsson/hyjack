@@ -134,4 +134,7 @@ Implementation:
   and solo, playback and global controls, dialog priority, and enhanced-keyboard
   compatibility. Validated with `cargo build`, `cargo +nightly fmt`,
   `cargo clippy`, and `cargo test`.
-- Step 6: remaining.
+- Step 6: complete. Documented controls and operational behavior, verified the
+  existing focused coverage, and added playback/export parity and dialog
+  priority tests. Validated with `cargo build`, `cargo +nightly fmt`,
+  `cargo clippy`, and `cargo test`. No steps remain.

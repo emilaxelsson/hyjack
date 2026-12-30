@@ -779,7 +779,9 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
   use std::num::{NonZero, NonZeroU8};
+  use std::time::Instant;
 
+  use hyjack::player::{MIDI_NOTE_ON, MIDI_PROGRAM_CHANGE, MidiSink, Player};
   use hyjack::state::instruments::{InstrumentIndex, Instruments};
   use hyjack::state::pattern::{Octave, Pattern, Semitone, Track, Velocity};
   use hyjack::state::sequence::Sequence;
@@ -929,6 +931,72 @@ mod tests {
       exported_notes(doc.root_element()),
       [("7", "false"), ("7", "true")]
     );
+  }
+
+  #[test]
+  fn export_and_playback_agree_for_mute_and_multiple_solos() {
+    #[derive(Default)]
+    struct RecordingMidi(Vec<Vec<u8>>);
+    impl MidiSink for RecordingMidi {
+      fn send(&mut self, message: &[u8]) -> Result<()> {
+        self.0.push(message.to_vec());
+        Ok(())
+      }
+    }
+
+    for (first, second, expected) in [
+      ("On", "On", vec!["42", "7"]),
+      ("Solo", "Solo", vec!["42", "7"]),
+      ("Solo", "On", vec!["42"]),
+      ("Mute", "On", vec!["7"]),
+      ("Mute", "Mute", vec![]),
+    ] {
+      let mut song = song();
+      song.state = AppState::new_stub(
+        "Parity".to_owned(),
+        NonZeroU8::new(90).unwrap(),
+        serde_json::from_value(serde_json::json!({
+          "DirectMapped": [
+            {"name": "First", "state": first, "velocity_boundaries": []},
+            {"name": "Second", "state": second, "velocity_boundaries": []}
+          ]
+        }))
+        .unwrap(),
+      );
+      song.patterns.head.num_rows = NonZero::new(1).unwrap();
+      song.patterns.head.tracks = (0..2)
+        .map(|index| Track {
+          notes: vec![note(index, 99, None)],
+        })
+        .collect();
+      let state = song.snapshot();
+      let output = convert(&state, TEMPLATE).unwrap();
+      let document = Document::parse(&output).unwrap();
+      let exported: Vec<_> = exported_notes(document.root_element())
+        .into_iter()
+        .map(|(instrument, _)| instrument)
+        .collect();
+      assert_eq!(exported, expected, "{first}, {second}");
+
+      let mut midi = RecordingMidi::default();
+      Player::default()
+        .start(&state, &mut midi, Instant::now())
+        .unwrap();
+      let mut program = None;
+      let mut played = Vec::new();
+      for message in midi.0 {
+        match message[0] {
+          MIDI_PROGRAM_CHANGE => program = Some(message[1]),
+          MIDI_NOTE_ON => played.push(match program.unwrap() {
+            0 => "42",
+            1 => "7",
+            other => panic!("unexpected MIDI program {other}"),
+          }),
+          _ => {}
+        }
+      }
+      assert_eq!(played, expected, "{first}, {second}");
+    }
   }
 
   #[test]

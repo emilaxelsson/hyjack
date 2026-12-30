@@ -3686,6 +3686,21 @@ mod tests {
     assert!(!list.visible);
     harness.dispatch_list(&mode, ctrl_m, &mut list, &path);
     assert!(list.visible);
+    harness.dialog = Some(pattern_title_dialog(&harness.state));
+    harness.dispatch_list(&mode, KeyCode::Char('m').into(), &mut list, &path);
+    assert!(harness.dialog.as_ref().unwrap().input.ends_with('m'));
+    assert_eq!(
+      harness
+        .state
+        .instruments()
+        .get(InstrumentIndex(0))
+        .unwrap()
+        .state,
+      InstrumentState::On
+    );
+    harness.dispatch_list(&mode, KeyCode::Esc.into(), &mut list, &path);
+    assert!(harness.dialog.is_none());
+    assert!(list.visible);
     harness.dispatch_list(&mode, KeyCode::Char('m').into(), &mut list, &path);
     assert_eq!(
       harness
