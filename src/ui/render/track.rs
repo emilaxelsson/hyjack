@@ -11,8 +11,9 @@ use crate::state::pattern::{
 };
 use crate::ui::common::rect_from_origin;
 use crate::ui::render::style::{
-  FOCUSED_ROW_STYLE, INACTIVE_FOCUSED_ROW_STYLE, PANEL_AREA_STYLE, PATTERN_SELECTION_STYLE,
-  SELECTED_FOCUSED_ROW_STYLE, SELECTED_INACTIVE_FOCUSED_ROW_STYLE, SUB_TITLE_STYLE, default_block,
+  FOCUSED_ROW_STYLE, INACTIVE_FOCUSED_ROW_STYLE, PANEL_AREA_STYLE, PATTERN_PREVIEW_STYLE,
+  PATTERN_SELECTION_STYLE, SELECTED_FOCUSED_ROW_STYLE, SELECTED_INACTIVE_FOCUSED_ROW_STYLE,
+  SUB_TITLE_STYLE, default_block,
 };
 
 pub const TRACK_COLUMN_WIDTH: u16 = 15;
@@ -212,6 +213,48 @@ pub fn draw_tracks(
       editing_target,
     );
   }
+}
+
+/// Draw dimmed pattern rows without focus, selection, or scrollbars.
+///
+/// `first_row` is the zero-based pattern row at the top of `area`; its height
+/// determines how many rows are drawn. Missing tracks and slots appear empty.
+/// `content_width` is the unscrolled width of all `track_count` tracks, and
+/// `horizontal_offset` aligns the preview with the current pattern's scroll position.
+/// An empty `area` draws nothing.
+pub fn draw_pattern_preview(
+  frame: &mut Frame,
+  pattern: &Pattern,
+  track_count: usize,
+  first_row: usize,
+  area: Rect,
+  content_width: u16,
+  horizontal_offset: u16,
+) {
+  if area.is_empty() {
+    return;
+  }
+  let mut scroll_view = ScrollView::new(Size::new(content_width, area.height))
+    .scrollbars_visibility(ScrollbarVisibility::Never);
+  for track_index in 0..track_count {
+    let track = pattern.tracks.get(track_index);
+    let x = track_start_offset(track_index) as u16;
+    scroll_view.render_widget(
+      Block::default().style(PATTERN_PREVIEW_STYLE),
+      Rect::new(x, 0, TRACK_COLUMN_WIDTH, area.height),
+    );
+    for row in 0..area.height {
+      let slot = track
+        .and_then(|track| track.notes.get(first_row + row as usize))
+        .unwrap_or(&None);
+      scroll_view.render_widget(
+        Paragraph::new(note_cell_text(slot)),
+        Rect::new(x, row, TRACK_COLUMN_WIDTH, 1),
+      );
+    }
+  }
+  let mut scroll_state = ScrollViewState::with_offset(Position::new(horizontal_offset, 0));
+  frame.render_stateful_widget(scroll_view, area, &mut scroll_state);
 }
 
 pub fn draw_track_names(

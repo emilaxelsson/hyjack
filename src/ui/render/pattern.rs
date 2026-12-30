@@ -1,11 +1,13 @@
+use std::num::NonZeroUsize;
+
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Position, Rect, Size};
 use ratatui::style::{Style, Stylize};
-use ratatui::widgets::{Block, Cell, Row, Table};
+use ratatui::widgets::{Block, Cell, Clear, Row, Table};
 use tui_scrollview::{ScrollView, ScrollViewState, ScrollbarVisibility};
 
 use crate::state::editor_settings::{EditorSettingFocus, EditorSettings};
-use crate::state::pattern::Note;
+use crate::state::pattern::{Note, Pattern};
 use crate::state::*;
 use crate::ui::common::{UIMode, get_absolute_position, rect_from_origin};
 use crate::ui::render::style::{
@@ -13,14 +15,189 @@ use crate::ui::render::style::{
   TITLE_STYLE, default_block,
 };
 use crate::ui::render::track::{
-  TRACK_COLUMN_WIDTH, TrackActivity, draw_track_names, draw_tracks, track_column_offset,
-  track_start_offset,
+  TRACK_COLUMN_WIDTH, TrackActivity, draw_pattern_preview, draw_track_names, draw_tracks,
+  track_column_offset, track_start_offset,
 };
 use crate::ui::widgets::title_block::TitleBlock;
+
+/// Maximum number of preceding pattern rows shown in otherwise unused space.
+/// Set to zero to disable the preceding pattern preview.
+const MAX_PREVIOUS_PATTERN_ROWS: usize = 4;
 
 struct NoteInfo {
   note: Option<Note>,
   instrument_name: String,
+}
+
+/// A contiguous range of an adjacent patterns displayed in spare viewport space.
+///
+/// Previous previews show the pattern's tail, while succeeding previews start
+/// at row zero.
+struct PatternPreview<'a> {
+  /// The pattern being previewed.
+  pattern: &'a Pattern,
+  /// Zero-based index of the first pattern row to draw.
+  first_row: usize,
+  /// Number of pattern rows to draw, excluding the separator.
+  rows: u16,
+}
+
+fn preview_height_with_separator(preview: Option<&PatternPreview<'_>>) -> u16 {
+  preview.map_or(0, |preview| preview.rows + 1)
+}
+
+/// Allocate spare rows to the next pattern, then the previous pattern, then later
+/// patterns. Each nonempty preview also consumes one separator row.
+fn allocate_preview_rows(
+  available_rows: u16,
+  previous_length: Option<NonZeroUsize>,
+  succeeding_lengths: &[NonZeroUsize],
+  previous_limit: usize,
+) -> (u16, Vec<u16>) {
+  let mut remaining = available_rows;
+  let mut succeeding_rows = Vec::new();
+  let mut succeeding_lengths = succeeding_lengths.iter();
+
+  if remaining >= 2
+    && let Some(length) = succeeding_lengths.next()
+  {
+    let rows = length.get().min((remaining - 1) as usize) as u16;
+    succeeding_rows.push(rows);
+    remaining -= rows + 1;
+  }
+
+  let previous_rows = previous_length
+    .map_or(0, NonZeroUsize::get)
+    .min(previous_limit)
+    .min(remaining.saturating_sub(1) as usize) as u16;
+  if previous_rows > 0 {
+    remaining -= previous_rows + 1;
+  }
+
+  for length in succeeding_lengths {
+    if remaining < 2 {
+      break;
+    }
+    let rows = length.get().min((remaining - 1) as usize) as u16;
+    succeeding_rows.push(rows);
+    remaining -= rows + 1;
+  }
+
+  (previous_rows, succeeding_rows)
+}
+
+/// Resolve preview ranges for song entries; pool entries are never previewed.
+fn pattern_previews(
+  state: &AppState,
+  available_rows: u16,
+  previous_limit: usize,
+) -> (Option<PatternPreview<'_>>, Vec<PatternPreview<'_>>) {
+  let sequence = state.sequence();
+  if sequence.focus_index > sequence.end_of_song {
+    return (None, Vec::new());
+  }
+  let pattern_at = |index: usize| {
+    let title = &sequence.titles[index];
+    state
+      .patterns()
+      .iter()
+      .find(|pattern| pattern.title == *title)
+      .unwrap_or_else(|| panic!("Pattern not found: {title}"))
+  };
+  let previous_pattern = sequence.focus_index.checked_sub(1).map(pattern_at);
+  let succeeding_indices = sequence.focus_index + 1..=sequence.end_of_song;
+  let succeeding_lengths: Vec<_> = succeeding_indices
+    .clone()
+    .take(available_rows as usize / 2)
+    .map(|index| pattern_at(index).num_rows)
+    .collect();
+  let (previous_rows, succeeding_rows) = allocate_preview_rows(
+    available_rows,
+    previous_pattern.map(|pattern| pattern.num_rows),
+    &succeeding_lengths,
+    previous_limit,
+  );
+  let previous = previous_pattern.and_then(|pattern| {
+    (previous_rows > 0).then_some(PatternPreview {
+      pattern,
+      first_row: pattern.num_rows.get() - previous_rows as usize,
+      rows: previous_rows,
+    })
+  });
+  let next = succeeding_indices
+    .zip(succeeding_rows)
+    .map(|(index, rows)| PatternPreview {
+      pattern: pattern_at(index),
+      first_row: 0,
+      rows,
+    })
+    .collect();
+  (previous, next)
+}
+
+fn draw_preview_separator(frame: &mut Frame, area: Rect) {
+  frame.render_widget(Clear, area);
+  frame.render_widget(default_block(), area);
+}
+
+fn draw_pattern_previews(
+  frame: &mut Frame,
+  previews: (Option<PatternPreview<'_>>, Vec<PatternPreview<'_>>),
+  notes_area: Rect,
+  viewport_size: Size,
+  content_size: Size,
+  track_count: usize,
+  horizontal_offset: u16,
+) {
+  let (previous, next) = previews;
+  let previous_height = preview_height_with_separator(previous.as_ref());
+  if let Some(preview) = previous {
+    draw_pattern_preview(
+      frame,
+      preview.pattern,
+      track_count,
+      preview.first_row,
+      Rect::new(
+        notes_area.x,
+        notes_area.y,
+        viewport_size.width,
+        preview.rows,
+      ),
+      content_size.width,
+      horizontal_offset,
+    );
+    draw_preview_separator(
+      frame,
+      Rect::new(
+        notes_area.x,
+        notes_area.y.saturating_add(preview.rows),
+        viewport_size.width,
+        1,
+      ),
+    );
+  }
+
+  let mut preview_y = notes_area
+    .y
+    .saturating_add(previous_height)
+    .saturating_add(content_size.height);
+  for preview in next {
+    draw_preview_separator(
+      frame,
+      Rect::new(notes_area.x, preview_y, viewport_size.width, 1),
+    );
+    preview_y = preview_y.saturating_add(1);
+    draw_pattern_preview(
+      frame,
+      preview.pattern,
+      track_count,
+      preview.first_row,
+      Rect::new(notes_area.x, preview_y, viewport_size.width, preview.rows),
+      content_size.width,
+      horizontal_offset,
+    );
+    preview_y = preview_y.saturating_add(preview.rows);
+  }
 }
 
 /// Compute the logical position of the current focus in the pattern area.
@@ -226,6 +403,18 @@ pub fn draw_pattern_panel(
   let content_height = current_pattern.num_rows.get() as u16;
   let content_size = Size::new(content_width, content_height);
   let viewport_size = scrollable_viewport_size(notes_area, content_size);
+  let previews = pattern_previews(
+    state,
+    viewport_size.height.saturating_sub(content_height),
+    MAX_PREVIOUS_PATTERN_ROWS,
+  );
+  let previous_height = preview_height_with_separator(previews.0.as_ref());
+  let current_notes_area = Rect::new(
+    notes_area.x,
+    notes_area.y.saturating_add(previous_height),
+    notes_area.width,
+    notes_area.height.saturating_sub(previous_height),
+  );
   let mut scroll_view =
     ScrollView::new(content_size).scrollbars_visibility(ScrollbarVisibility::Automatic);
 
@@ -261,9 +450,18 @@ pub fn draw_pattern_panel(
     state.pattern_selection(),
   );
 
-  frame.render_stateful_widget(scroll_view, notes_area, pattern_scroll_state);
+  frame.render_stateful_widget(scroll_view, current_notes_area, pattern_scroll_state);
 
   let scroll_offset = pattern_scroll_state.offset();
+  draw_pattern_previews(
+    frame,
+    previews,
+    notes_area,
+    viewport_size,
+    content_size,
+    num_tracks,
+    scroll_offset.x,
+  );
   draw_track_names(
     frame,
     track_names_area,
@@ -274,7 +472,7 @@ pub fn draw_pattern_panel(
 
   let focus_position = pattern_focus_position(state);
   if is_active && is_focus_visible(focus_position, scroll_offset, viewport_size) {
-    let cursor_pos = get_absolute_position(notes_area, scroll_offset, focus_position);
+    let cursor_pos = get_absolute_position(current_notes_area, scroll_offset, focus_position);
     frame.set_cursor_position(cursor_pos);
   }
   let current_note = current_pattern.get_note(state.focus.row_index, state.focus.track_index);
@@ -319,10 +517,12 @@ mod tests {
   use ratatui::style::{Color, Modifier};
 
   use super::*;
-  use crate::state::pattern::{Effect, PatternPosition, Slot, SongEffect, Track, TrackColumn};
+  use crate::state::pattern::{
+    Effect, PatternPosition, Semitone, Slot, SongEffect, Track, TrackColumn,
+  };
   use crate::ui::render::style::{
-    INACTIVE_FOCUSED_ROW_BG, PANEL_AREA_BG, PATTERN_SELECTION_STYLE, SELECTED_FOCUSED_ROW_STYLE,
-    SELECTED_INACTIVE_FOCUSED_ROW_STYLE,
+    DEFAULT_BG, INACTIVE_FOCUSED_ROW_BG, PANEL_AREA_BG, PATTERN_PREVIEW_STYLE,
+    PATTERN_SELECTION_STYLE, SELECTED_FOCUSED_ROW_STYLE, SELECTED_INACTIVE_FOCUSED_ROW_STYLE,
   };
   use crate::utils::TwoDigits;
 
@@ -376,6 +576,240 @@ mod tests {
       !cell.modifier.contains(Modifier::UNDERLINED),
       "at ({x}, {y})"
     );
+  }
+
+  fn preview_state() -> AppState {
+    let mut state = crate::state::test_state();
+    let template = state.get_current_pattern().clone();
+    let note = template.get_note(0, 0).unwrap();
+    for (title, semitones) in [
+      ("Previous", vec![0, 1, 2, 3, 4]),
+      ("Current", vec![5, 6]),
+      ("Next", vec![7, 8]),
+      ("Later", vec![9, 10]),
+      ("Pool", vec![11]),
+    ] {
+      let mut pattern = template.clone();
+      pattern.title = title.to_owned();
+      pattern.num_rows = NonZero::new(semitones.len()).unwrap();
+      let notes = semitones
+        .into_iter()
+        .map(|semitone| {
+          let mut note = note.clone();
+          note.semitone = Semitone(semitone);
+          Some(Slot::Note(note))
+        })
+        .collect();
+      pattern.tracks = vec![Track { notes }];
+      pattern.tracks.push(pattern.tracks[0].clone());
+      state.test_patterns_mut().push(pattern);
+    }
+    state.test_track_titles_mut().push("Track 2".to_owned());
+    let sequence = state.test_sequence_mut();
+    sequence.titles = nonempty::NonEmpty::from_vec(
+      ["Previous", "Current", "Next", "Later", "Pool"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect(),
+    )
+    .unwrap();
+    sequence.focus_index = 1;
+    sequence.end_of_song = 3;
+    state
+  }
+
+  #[test]
+  fn previews_respect_previous_row_limit() {
+    let state = preview_state();
+    let (previous, next) = pattern_previews(&state, 11, 4);
+    let previous = previous.unwrap();
+    assert_eq!(
+      (
+        previous.pattern.title.as_str(),
+        previous.first_row,
+        previous.rows
+      ),
+      ("Previous", 1, 4)
+    );
+    assert_eq!(
+      next
+        .iter()
+        .map(|preview| (preview.pattern.title.as_str(), preview.rows))
+        .collect::<Vec<_>>(),
+      vec![("Next", 2), ("Later", 2)]
+    );
+
+    let (previous, next) = pattern_previews(&state, 5, 0);
+    assert!(previous.is_none());
+    assert_eq!(
+      next.iter().map(|preview| preview.rows).collect::<Vec<_>>(),
+      vec![2, 1]
+    );
+  }
+
+  #[test]
+  fn preview_requires_room_for_a_row_and_separator() {
+    let state = preview_state();
+    let (previous, next) = pattern_previews(&state, 2, 4);
+    assert!(previous.is_none());
+    assert_eq!((next[0].pattern.title.as_str(), next[0].rows), ("Next", 1));
+    for available in [0, 1] {
+      let (previous, next) = pattern_previews(&state, available, 4);
+      assert!(previous.is_none() && next.is_empty());
+      let (previous, next) = pattern_previews(&state, available, 0);
+      assert!(previous.is_none() && next.is_empty());
+    }
+  }
+
+  #[test]
+  fn previews_do_not_cross_the_song_boundaries() {
+    let mut state = preview_state();
+    state.test_sequence_mut().focus_index = 3;
+    let (previous, next) = pattern_previews(&state, 10, 4);
+    assert_eq!(previous.unwrap().pattern.title, "Next");
+    assert!(next.is_empty());
+    state.test_sequence_mut().focus_index = 4;
+    let (previous, next) = pattern_previews(&state, 10, 4);
+    assert!(previous.is_none() && next.is_empty());
+    state.test_sequence_mut().focus_index = 0;
+    assert!(pattern_previews(&state, 10, 4).0.is_none());
+  }
+
+  #[test]
+  fn preview_space_prioritizes_next_then_previous_then_later_patterns() {
+    let previous_length = NonZero::new(5);
+    let succeeding_lengths = [NonZero::new(2).unwrap(), NonZero::new(2).unwrap()];
+    // Available space includes one separator row for each preview.
+    for (available, previous_rows, next_rows) in [
+      (2, 0, vec![1]),
+      (3, 0, vec![2]),
+      (4, 0, vec![2]),
+      (5, 1, vec![2]),
+      (8, 4, vec![2]),
+      (9, 4, vec![2]),
+      (10, 4, vec![2, 1]),
+      (11, 4, vec![2, 2]),
+    ] {
+      let (previous, next) =
+        allocate_preview_rows(available, previous_length, &succeeding_lengths, 4);
+      assert_eq!(previous, previous_rows, "available: {available}");
+      assert_eq!(next, next_rows, "available: {available}");
+    }
+  }
+
+  #[test]
+  fn preview_allocation_handles_missing_neighbors_and_zero_limit() {
+    let previous = NonZero::new(5);
+    let succeeding = [NonZero::new(2).unwrap(), NonZero::new(3).unwrap()];
+    assert_eq!(
+      allocate_preview_rows(6, None, &succeeding, 4),
+      (0, vec![2, 2])
+    );
+    assert_eq!(allocate_preview_rows(6, previous, &[], 4), (4, vec![]));
+    assert_eq!(
+      allocate_preview_rows(6, previous, &succeeding, 0),
+      (0, vec![2, 2])
+    );
+  }
+
+  #[test]
+  fn limited_viewport_renders_next_pattern_before_previous() {
+    let state = preview_state();
+    let mut terminal = Terminal::new(TestBackend::new(40, 9)).unwrap();
+    let mut scroll = ScrollViewState::default();
+    render_pattern(&mut terminal, &state, &UIMode::EditPattern, &mut scroll);
+
+    let backend = terminal.backend();
+    let buffer = backend.buffer();
+    assert_eq!(buffer[(0, 2)].symbol(), "F");
+    assert_eq!(buffer[(0, 4)].symbol(), " ");
+    assert_eq!(buffer[(0, 5)].symbol(), "G");
+    assert_eq!(buffer[(0, 6)].symbol(), "G");
+    assert_eq!(buffer[(0, 5)].fg, PATTERN_PREVIEW_STYLE.fg.unwrap());
+    assert_eq!(backend.cursor_position(), Position::new(4, 2));
+  }
+
+  #[test]
+  fn preview_rows_are_grey_and_do_not_change_focus_or_selection() {
+    let mut state = preview_state();
+    state.set_pattern_selection(PatternPosition {
+      row_index: 1,
+      track_index: 0,
+    });
+    let mut terminal = Terminal::new(TestBackend::new(40, 17)).unwrap();
+    let mut scroll = ScrollViewState::default();
+    render_pattern(
+      &mut terminal,
+      &state,
+      &UIMode::EditPatternElement,
+      &mut scroll,
+    );
+    let backend = terminal.backend();
+    let buffer = backend.buffer();
+    for (y, symbol) in [
+      (2, "C"),
+      (3, "D"),
+      (4, "D"),
+      (5, "E"),
+      (10, "G"),
+      (11, "G"),
+      (13, "A"),
+      (14, "A"),
+    ] {
+      assert_eq!(buffer[(0, y)].symbol(), symbol);
+      assert_eq!(buffer[(0, y)].fg, PATTERN_PREVIEW_STYLE.fg.unwrap());
+      assert_eq!(buffer[(0, y)].bg, PANEL_AREA_BG);
+      assert!(!buffer[(0, y)].modifier.contains(Modifier::UNDERLINED));
+    }
+    for y in [6, 9, 12] {
+      for x in 0..40 {
+        assert_eq!(buffer[(x, y)].symbol(), " ");
+        assert_background(buffer, x, y, DEFAULT_BG);
+      }
+    }
+    assert_eq!(buffer[(1, 2)].symbol(), "#");
+    assert_eq!(buffer[(0, 7)].symbol(), "F");
+    assert_eq!(buffer[(0, 7)].bg, SELECTED_FOCUSED_ROW_STYLE.bg.unwrap());
+    assert!(buffer[(4, 7)].modifier.contains(Modifier::UNDERLINED));
+    assert_eq!(backend.cursor_position(), Position::new(4, 7));
+    assert_eq!(scroll.offset(), Position::new(0, 0));
+  }
+
+  #[test]
+  fn previews_follow_horizontal_scroll_without_covering_scrollbar() {
+    let state = preview_state();
+    let mut terminal = Terminal::new(TestBackend::new(20, 15)).unwrap();
+    let mut scroll = ScrollViewState::with_offset(Position::new(16, 0));
+    render_pattern(&mut terminal, &state, &UIMode::EditPattern, &mut scroll);
+    let buffer = terminal.backend().buffer();
+    assert_eq!(scroll.offset().x, 11);
+    assert_eq!(buffer[(5, 2)].symbol(), "C");
+    assert_eq!(buffer[(5, 2)].fg, PATTERN_PREVIEW_STYLE.fg.unwrap());
+    assert_eq!(buffer[(5, 6)].symbol(), " ");
+    assert_eq!(buffer[(5, 7)].symbol(), "F");
+    assert_eq!(buffer[(5, 9)].symbol(), " ");
+    assert_eq!(buffer[(5, 10)].symbol(), "G");
+    assert_ne!(buffer[(5, 12)].fg, PATTERN_PREVIEW_STYLE.fg.unwrap());
+  }
+
+  #[test]
+  fn full_viewport_keeps_current_pattern_scrolling_without_previews() {
+    let mut state = preview_state();
+    state.test_patterns_mut()[2].num_rows = NonZero::new(12).unwrap();
+    state.focus.row_index = 4;
+    let mut terminal = Terminal::new(TestBackend::new(40, 10)).unwrap();
+    let mut scroll = ScrollViewState::with_offset(Position::new(0, 3));
+    render_pattern(&mut terminal, &state, &UIMode::EditPattern, &mut scroll);
+
+    let backend = terminal.backend();
+    assert_eq!(scroll.offset().y, 3);
+    assert_eq!(backend.cursor_position(), Position::new(4, 3));
+    assert_eq!(backend.buffer()[(0, 2)].bg, PANEL_AREA_BG);
+    assert_ne!(
+      backend.buffer()[(0, 2)].fg,
+      PATTERN_PREVIEW_STYLE.fg.unwrap()
+    );
+    assert_eq!(backend.buffer()[(0, 3)].bg, FOCUSED_ROW_BG);
   }
 
   #[test]
