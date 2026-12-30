@@ -2,12 +2,16 @@ use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::Frame;
 use ratatui::layout::Rect;
+use ratatui::style::{Color, Style};
 use ratatui::widgets::{Clear, Paragraph};
 
 use crate::state::AppState;
 use crate::state::edit::{Command, InstrumentStateEdit};
 use crate::state::instruments::{InstrumentIndex, InstrumentState};
 use crate::ui::render::style::{FOCUSED_ROW_STYLE, TITLE_STYLE, default_block};
+
+const INAUDIBLE_COLOR: Color = Color::Rgb(255, 125, 125);
+const SOLO_COLOR: Color = Color::Rgb(120, 190, 255);
 
 #[derive(Default)]
 pub(crate) struct InstrumentList {
@@ -98,26 +102,32 @@ impl InstrumentList {
         .get(index)
         .expect("configured instrument");
       let status = match instrument.state {
-        InstrumentState::On if !state.instruments().is_audible(index) => "On (inaudible)",
         InstrumentState::On => "On",
         InstrumentState::Mute => "Mute",
         InstrumentState::Solo => "Solo",
       };
+      let color = match instrument.state {
+        InstrumentState::Solo => Some(SOLO_COLOR),
+        _ if !state.instruments().is_audible(index) => Some(INAUDIBLE_COLOR),
+        _ => None,
+      };
       let selected = usize::from(index.0) == self.selected;
       let line = format!(
-        "{} {:02} [{status}] {}",
+        "{} {:02} [{status:<4}] {}",
         if selected { ">" } else { " " },
         index.0,
         instrument.name.0
       );
-      let paragraph = Paragraph::new(line);
-      let paragraph = if selected {
-        paragraph.style(FOCUSED_ROW_STYLE)
+      let mut style = if selected {
+        FOCUSED_ROW_STYLE
       } else {
-        paragraph
+        Style::default()
       };
+      if let Some(color) = color {
+        style = style.fg(color);
+      }
       frame.render_widget(
-        paragraph,
+        Paragraph::new(line).style(style),
         Rect::new(area.x, area.y + 1 + row as u16, area.width, 1),
       );
     }
@@ -133,6 +143,28 @@ mod tests {
   use crate::state::instruments::{InstrumentMetadata, InstrumentName, Instruments};
   use crate::state::minimal_song;
 
+  // The instrument name follows the fixed-width index and state columns.
+  const NAME_COLUMN: u16 = 12;
+
+  fn instrument(name: String) -> InstrumentMetadata {
+    InstrumentMetadata {
+      name: InstrumentName(name),
+      state: InstrumentState::On,
+      velocity_boundaries: vec![],
+    }
+  }
+
+  fn two_instruments() -> AppState {
+    let mut state = minimal_song();
+    *state.test_instruments_mut() = Instruments::DirectMapped(
+      ["First", "Second"]
+        .into_iter()
+        .map(|name| instrument(name.to_owned()))
+        .collect(),
+    );
+    state
+  }
+
   fn row(terminal: &Terminal<TestBackend>, y: u16) -> String {
     let buffer = terminal.backend().buffer();
     (0..buffer.area.width)
@@ -145,11 +177,7 @@ mod tests {
     let mut state = minimal_song();
     *state.test_instruments_mut() = Instruments::DirectMapped(
       (0..=u8::MAX)
-        .map(|index| InstrumentMetadata {
-          name: InstrumentName(format!("Instrument {index}")),
-          state: InstrumentState::On,
-          velocity_boundaries: vec![],
-        })
+        .map(|index| instrument(format!("Instrument {index}")))
         .collect(),
     );
     let mut list = InstrumentList::default();
@@ -159,7 +187,7 @@ mod tests {
       .handle_key(KeyCode::Char('s').into(), &mut state)
       .unwrap();
     terminal.draw(|frame| list.draw(frame, &state)).unwrap();
-    assert!(row(&terminal, 2).contains("254 [On (inaudible)]"));
+    assert!(row(&terminal, 2).contains("254 [On  ] Instrument 254"));
     assert!(row(&terminal, 3).contains("> 255 [Solo] Instrument 255"));
 
     list.handle_key(KeyCode::Home.into(), &mut state).unwrap();
@@ -172,6 +200,49 @@ mod tests {
     list.handle_key(KeyCode::Up.into(), &mut state).unwrap();
     terminal.draw(|frame| list.draw(frame, &state)).unwrap();
     assert!(row(&terminal, 1).starts_with("> 00"));
+  }
+
+  #[test]
+  fn selected_state_colors_and_labels_preserve_name_alignment() {
+    use crate::ui::render::style::{DEFAULT_FG, FOCUSED_ROW_BG};
+
+    let mut state = two_instruments();
+    let mut list = InstrumentList::default();
+    let mut terminal = Terminal::new(TestBackend::new(30, 3)).unwrap();
+    for (key, label, color) in [
+      (None, "On  ", DEFAULT_FG),
+      (Some('m'), "Mute", INAUDIBLE_COLOR),
+      (Some('s'), "Solo", SOLO_COLOR),
+      (Some('s'), "On  ", DEFAULT_FG),
+    ] {
+      if let Some(key) = key {
+        list
+          .handle_key(KeyCode::Char(key).into(), &mut state)
+          .unwrap();
+      }
+      terminal.draw(|frame| list.draw(frame, &state)).unwrap();
+      assert!(row(&terminal, 1).starts_with(&format!("> 00 [{label}] First")));
+      let buffer = terminal.backend().buffer();
+      assert_eq!(buffer[(NAME_COLUMN, 1)].fg, color);
+      assert_eq!(buffer[(NAME_COLUMN, 1)].bg, FOCUSED_ROW_BG);
+    }
+  }
+
+  #[test]
+  fn solo_colors_otherwise_on_instruments_as_inaudible() {
+    let mut state = two_instruments();
+    let mut list = InstrumentList::default();
+    let mut terminal = Terminal::new(TestBackend::new(30, 3)).unwrap();
+    list.handle_key(KeyCode::Down.into(), &mut state).unwrap();
+    list
+      .handle_key(KeyCode::Char('s').into(), &mut state)
+      .unwrap();
+    terminal.draw(|frame| list.draw(frame, &state)).unwrap();
+    assert!(row(&terminal, 1).starts_with("  00 [On  ] First"));
+    assert!(row(&terminal, 2).starts_with("> 01 [Solo] Second"));
+    let buffer = terminal.backend().buffer();
+    assert_eq!(buffer[(NAME_COLUMN, 1)].fg, INAUDIBLE_COLOR);
+    assert_eq!(buffer[(NAME_COLUMN, 2)].fg, SOLO_COLOR);
   }
 
   #[test]
