@@ -25,7 +25,7 @@ use nonempty::NonEmpty;
 
 use super::AppState;
 use super::clipboard::ClipboardSlots;
-use super::instruments::InstrumentIndex;
+use super::instruments::{InstrumentIndex, InstrumentState};
 use super::name::normalize_and_validate_name;
 use super::pattern::{
   Effect, Note, Octave, Pattern, PatternElementTarget, PatternSelection, Semitone, Slot, Track,
@@ -109,11 +109,23 @@ pub enum RectangleEdit {
   RemoveNotes,
 }
 
+/// A requested instrument state change.
+#[derive(Clone, Copy, Debug)]
+pub enum InstrumentStateEdit {
+  Set(InstrumentState),
+  ToggleMute,
+  ToggleSolo,
+}
+
 /// An edit request, resolved against the current document before it is applied.
 #[derive(Debug)]
 pub enum Command {
   RenameSong {
     title: String,
+  },
+  EditInstrumentState {
+    index: InstrumentIndex,
+    edit: InstrumentStateEdit,
   },
   EditSlot {
     target: SlotTarget,
@@ -154,6 +166,11 @@ pub enum Event {
   SongTitleChanged {
     before: String,
     after: String,
+  },
+  InstrumentStateChanged {
+    index: InstrumentIndex,
+    before: InstrumentState,
+    after: InstrumentState,
   },
   SlotChanged {
     target: SlotTarget,
@@ -214,6 +231,7 @@ impl Command {
   fn description(&self) -> &'static str {
     match self {
       Self::RenameSong { .. } => "Rename song",
+      Self::EditInstrumentState { .. } => "Change instrument state",
       Self::EditSlot { edit, .. } => edit.description(),
       Self::EditElements { target, edit } => edit.slot_edit(target.column).description(),
       Self::EditRectangle { edit, .. } => match edit {
@@ -257,6 +275,30 @@ impl Command {
             before: state.song_title.clone(),
             after,
           }),
+        }))
+      }
+      Self::EditInstrumentState { index, edit } => {
+        let before = state
+          .instruments
+          .get(index)
+          .ok_or_else(|| anyhow::anyhow!("Instrument index is out of bounds"))?
+          .state;
+        let after = match edit {
+          InstrumentStateEdit::Set(state) => state,
+          InstrumentStateEdit::ToggleMute if before == InstrumentState::Mute => InstrumentState::On,
+          InstrumentStateEdit::ToggleMute => InstrumentState::Mute,
+          InstrumentStateEdit::ToggleSolo if before == InstrumentState::Solo => InstrumentState::On,
+          InstrumentStateEdit::ToggleSolo => InstrumentState::Solo,
+        };
+        Ok((before != after).then(|| {
+          single_event(
+            description,
+            Event::InstrumentStateChanged {
+              index,
+              before,
+              after,
+            },
+          )
         }))
       }
       Self::EditSlot { target, edit } => prepare_slot_edit(state, target, edit, description),
@@ -1234,6 +1276,7 @@ impl Transaction {
         let mut event = event.clone();
         match &mut event {
           Event::SongTitleChanged { before, after } => std::mem::swap(before, after),
+          Event::InstrumentStateChanged { before, after, .. } => std::mem::swap(before, after),
           Event::SlotChanged { before, after, .. } => std::mem::swap(before, after),
           Event::SequenceChanged { before, after } => std::mem::swap(before, after),
           Event::PatternChanged { before, after, .. } => std::mem::swap(before, after),
@@ -1265,6 +1308,21 @@ impl Transaction {
             "Song title has changed since the edit was prepared"
           );
           state.song_title.clone_from(after);
+        }
+        Event::InstrumentStateChanged {
+          index,
+          before,
+          after,
+        } => {
+          let instrument = state
+            .instruments
+            .get_mut(*index)
+            .ok_or_else(|| anyhow::anyhow!("Instrument index is out of bounds"))?;
+          ensure!(
+            instrument.state == *before,
+            "Instrument state has changed since the edit was prepared"
+          );
+          instrument.state = *after;
         }
         Event::SlotChanged {
           target,
@@ -1380,10 +1438,12 @@ mod tests {
     state.instruments = Instruments::DirectMapped(vec![
       InstrumentMetadata {
         name: InstrumentName("Layered".to_owned()),
+        state: Default::default(),
         velocity_boundaries: vec![0.4, 0.8],
       },
       InstrumentMetadata {
         name: InstrumentName("Direct".to_owned()),
+        state: Default::default(),
         velocity_boundaries: vec![],
       },
     ]);
@@ -1428,6 +1488,182 @@ mod tests {
         slots,
       },
     )
+  }
+
+  #[test]
+  fn instrument_state_toggles_are_individual_undoable_edits() {
+    for instruments in [
+      serde_json::json!({"DirectMapped": [
+        {"name": "A", "velocity_boundaries": []}
+      ]}),
+      serde_json::json!({"CustomMapped": [
+        {"name": "A", "velocity_boundaries": [], "auto_stop_note": false, "mappings": []}
+      ]}),
+    ] {
+      let mut state = test_state();
+      state.instruments = serde_json::from_value(instruments).unwrap();
+      let index = InstrumentIndex(0);
+      for (edit, expected) in [
+        (InstrumentStateEdit::ToggleMute, InstrumentState::Mute),
+        (InstrumentStateEdit::ToggleMute, InstrumentState::On),
+        (InstrumentStateEdit::ToggleSolo, InstrumentState::Solo),
+        (InstrumentStateEdit::ToggleSolo, InstrumentState::On),
+        (InstrumentStateEdit::ToggleMute, InstrumentState::Mute),
+        (InstrumentStateEdit::ToggleSolo, InstrumentState::Solo),
+        (InstrumentStateEdit::ToggleMute, InstrumentState::Mute),
+      ] {
+        let before = state.instruments.get(index).unwrap().state;
+        let history_len = state.undo_history().len();
+        let transaction = state
+          .execute(Command::EditInstrumentState { index, edit })
+          .unwrap()
+          .unwrap();
+        assert_eq!(
+          transaction.events().collect::<Vec<_>>(),
+          vec![&Event::InstrumentStateChanged {
+            index,
+            before,
+            after: expected,
+          }]
+        );
+        assert_eq!(state.undo_history().len(), history_len + 1);
+        assert!(state.has_unsaved_changes());
+        assert_eq!(state.instruments.get(index).unwrap().state, expected);
+        assert!(state.undo().unwrap());
+        assert_eq!(state.instruments.get(index).unwrap().state, before);
+        assert!(state.redo().unwrap());
+        assert_eq!(state.instruments.get(index).unwrap().state, expected);
+      }
+
+      let directory = tempfile::tempdir().unwrap();
+      let path = directory.path().join("song.json");
+      state.save_to_file(&path).unwrap();
+      assert!(!state.has_unsaved_changes());
+      let loaded = AppState::load_from_file(&path).unwrap();
+      assert_eq!(
+        loaded.instruments.get(index).unwrap().state,
+        InstrumentState::Mute
+      );
+      assert!(state.undo().unwrap());
+      assert!(state.has_unsaved_changes());
+    }
+  }
+
+  #[test]
+  fn instrument_no_ops_and_invalid_requests_end_slot_groups() {
+    for invalid in [false, true] {
+      let (mut state, mut target) = element_fixture(false);
+      target.column = TrackColumn::Velocity;
+      let up = ElementEdit::Adjust {
+        increase: true,
+        small_step: true,
+      };
+      grouped_element_edit(&mut state, target, up);
+      let undo = state.undo_history().to_vec();
+      let redo = state.redo_history().to_vec();
+      let result = state.execute(Command::EditInstrumentState {
+        index: InstrumentIndex(if invalid { 255 } else { 0 }),
+        edit: InstrumentStateEdit::Set(InstrumentState::On),
+      });
+      if invalid {
+        assert!(result.is_err());
+      } else {
+        assert!(result.unwrap().is_none());
+      }
+      assert_eq!(state.undo_history(), undo);
+      assert_eq!(state.redo_history(), redo);
+      assert!(state.history.slot_edit_group.is_none());
+      grouped_element_edit(&mut state, target, up);
+      assert!(state.redo_history().is_empty());
+      assert_eq!(state.undo_history().len(), undo.len() + 1);
+    }
+  }
+
+  #[test]
+  fn instrument_no_ops_and_invalid_requests_preserve_redo_and_clean_state() {
+    let (mut state, _) = element_fixture(false);
+    let index = InstrumentIndex(0);
+    assert!(
+      state
+        .execute(Command::EditInstrumentState {
+          index,
+          edit: InstrumentStateEdit::Set(InstrumentState::On),
+        })
+        .unwrap()
+        .is_none()
+    );
+    assert!(!state.has_unsaved_changes());
+    state
+      .execute(Command::EditInstrumentState {
+        index,
+        edit: InstrumentStateEdit::ToggleMute,
+      })
+      .unwrap();
+    assert!(state.undo().unwrap());
+    assert!(
+      state
+        .execute(Command::EditInstrumentState {
+          index,
+          edit: InstrumentStateEdit::Set(InstrumentState::On),
+        })
+        .unwrap()
+        .is_none()
+    );
+    assert!(
+      state
+        .execute(Command::EditInstrumentState {
+          index: InstrumentIndex(255),
+          edit: InstrumentStateEdit::ToggleMute,
+        })
+        .is_err()
+    );
+    assert_eq!(state.redo_history().len(), 1);
+    state
+      .execute(Command::EditInstrumentState {
+        index,
+        edit: InstrumentStateEdit::ToggleSolo,
+      })
+      .unwrap();
+    assert!(state.redo_history().is_empty());
+  }
+
+  #[test]
+  fn stale_instrument_events_reject_compound_edits_atomically() {
+    let (mut state, _) = element_fixture(false);
+    let index = InstrumentIndex(0);
+    let stale = Command::EditInstrumentState {
+      index,
+      edit: InstrumentStateEdit::ToggleMute,
+    }
+    .prepare(&state)
+    .unwrap()
+    .unwrap();
+    state
+      .execute(Command::EditInstrumentState {
+        index,
+        edit: InstrumentStateEdit::ToggleSolo,
+      })
+      .unwrap();
+    let compound = transaction(
+      "Stale instrument edit",
+      vec![
+        Event::SongTitleChanged {
+          before: state.song_title.clone(),
+          after: "Changed".to_owned(),
+        },
+        stale.events().next().unwrap().clone(),
+      ],
+    );
+    let title = state.song_title.clone();
+    let undo = state.undo_history().to_vec();
+    assert!(state.apply_transaction(&stale).is_err());
+    assert!(state.apply_transaction(&compound).is_err());
+    assert_eq!(state.song_title, title);
+    assert_eq!(
+      state.instruments.get(index).unwrap().state,
+      InstrumentState::Solo
+    );
+    assert_eq!(state.undo_history(), undo);
   }
 
   #[test]

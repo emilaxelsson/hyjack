@@ -22,7 +22,9 @@ use std::{env, fs};
 
 use anyhow::{Context, Result, ensure};
 use hyjack::state::AppState;
-use hyjack::state::instruments::{InstrumentMetadata, InstrumentName, Instruments};
+use hyjack::state::instruments::{
+  InstrumentMetadata, InstrumentName, InstrumentState, Instruments,
+};
 use roxmltree::{Document, Node};
 
 fn child<'a, 'input>(node: Node<'a, 'input>, name: &str) -> Option<Node<'a, 'input>> {
@@ -73,6 +75,7 @@ fn instrument(node: Node<'_, '_>) -> Result<InstrumentMetadata> {
   if apply_velocity {
     return Ok(InstrumentMetadata {
       name: InstrumentName(name),
+      state: InstrumentState::On,
       velocity_boundaries: Vec::new(),
     });
   }
@@ -110,6 +113,7 @@ fn instrument(node: Node<'_, '_>) -> Result<InstrumentMetadata> {
   boundaries.dedup();
   Ok(InstrumentMetadata {
     name: InstrumentName(name),
+    state: InstrumentState::On,
     velocity_boundaries: boundaries,
   })
 }
@@ -185,6 +189,11 @@ mod tests {
       panic!("Hydrogen import should use direct mappings");
     };
     assert_eq!(instruments.len(), 18);
+    assert!(
+      instruments
+        .iter()
+        .all(|instrument| instrument.state == InstrumentState::On)
+    );
     assert_eq!(instruments[0].name.0, "Kick");
     assert!(instruments[0].velocity_boundaries.is_empty());
     assert_eq!(instruments[17].name.0, "Bell");

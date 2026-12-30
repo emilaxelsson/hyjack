@@ -156,6 +156,9 @@ fn collect_row_events(
       .and_then(Option::as_ref)
       .and_then(Slot::note)
     {
+      if !instruments.is_audible(note.instrument) {
+        continue;
+      }
       ensure!(
         note.octave.0 <= Note::MAX_OCTAVE
           && note.semitone.0 <= Note::MAX_SEMITONE
@@ -776,7 +779,9 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
   use std::num::{NonZero, NonZeroU8};
+  use std::time::Instant;
 
+  use hyjack::player::{MIDI_NOTE_ON, MIDI_PROGRAM_CHANGE, MidiSink, Player};
   use hyjack::state::instruments::{InstrumentIndex, Instruments};
   use hyjack::state::pattern::{Octave, Pattern, Semitone, Track, Velocity};
   use hyjack::state::sequence::Sequence;
@@ -845,6 +850,206 @@ mod tests {
 
   fn text<'a>(node: Node<'a, '_>, name: &str) -> &'a str {
     child(node, name).unwrap().text().unwrap()
+  }
+
+  fn exported_notes<'a>(root: Node<'a, '_>) -> Vec<(&'a str, &'a str)> {
+    child(root, "patternList")
+      .unwrap()
+      .descendants()
+      .filter(|node| node.has_tag_name("note"))
+      .map(|node| (text(node, "instrument"), text(node, "note_off")))
+      .collect()
+  }
+
+  fn assert_export_error(song: &serde_json::Value, template: &str, expected: &str) {
+    let error = format!(
+      "{:#}",
+      convert(&serde_json::from_value(song.clone()).unwrap(), template).unwrap_err()
+    );
+    assert!(error.contains(expected), "{error}");
+  }
+
+  #[derive(Default)]
+  struct RecordingMidi(Vec<Vec<u8>>);
+
+  impl MidiSink for RecordingMidi {
+    fn send(&mut self, message: &[u8]) -> Result<()> {
+      self.0.push(message.to_vec());
+      Ok(())
+    }
+  }
+
+  fn played_template_ids(state: &AppState) -> Vec<&'static str> {
+    let mut midi = RecordingMidi::default();
+    Player::default()
+      .start(state, &mut midi, Instant::now())
+      .unwrap();
+    let mut program = None;
+    let mut played = Vec::new();
+    for message in midi.0 {
+      match message[0] {
+        MIDI_PROGRAM_CHANGE => program = Some(message[1]),
+        // The template maps program indices 0 and 1 to Hydrogen IDs 42 and 7.
+        MIDI_NOTE_ON => played.push(match program.unwrap() {
+          0 => "42",
+          1 => "7",
+          other => panic!("unexpected MIDI program {other}"),
+        }),
+        _ => {}
+      }
+    }
+    played
+  }
+
+  #[test]
+  fn export_filters_direct_instruments_but_retains_tempo_and_template() {
+    let mut song = song();
+    song.state = AppState::new_stub(
+      "Filtered".to_owned(),
+      NonZeroU8::new(90).unwrap(),
+      serde_json::from_value(serde_json::json!({
+        "DirectMapped": [
+          {"name": "On", "state": "On", "velocity_boundaries": []},
+          {"name": "Muted", "state": "Mute", "velocity_boundaries": []}
+        ]
+      }))
+      .unwrap(),
+    );
+    song.patterns.head.num_rows = NonZero::new(2).unwrap();
+    song.patterns.head.tracks = vec![
+      Track {
+        notes: vec![
+          note(1, 99, Some(Effect::Song(SongEffect::SetTempo(value(20))))),
+          note(1, 0, None),
+        ],
+      },
+      Track {
+        notes: vec![note(0, 99, None), note(0, 0, None)],
+      },
+    ];
+    let output = convert(&song.snapshot(), TEMPLATE).unwrap();
+    let doc = Document::parse(&output).unwrap();
+    let root = doc.root_element();
+    // Template indices 0 and 1 map to Hydrogen IDs 42 and 7.
+    assert_eq!(exported_notes(root), [("42", "false"), ("42", "true")]);
+    assert_eq!(
+      child(root, "instrumentList")
+        .unwrap()
+        .children()
+        .filter(Node::is_element)
+        .count(),
+      2
+    );
+    let marker = child(root, "BPMTimeLine")
+      .unwrap()
+      .children()
+      .find(Node::is_element)
+      .unwrap();
+    assert_eq!((text(marker, "BAR"), text(marker, "BPM")), ("0", "120"));
+    assert_eq!(
+      child(root, "patternSequence")
+        .unwrap()
+        .children()
+        .filter(Node::is_element)
+        .count(),
+      1
+    );
+
+    let mut solo = serde_json::to_value(song.snapshot()).unwrap();
+    solo["instruments"]["DirectMapped"][1]["state"] = "Solo".into();
+    let output = convert(&serde_json::from_value(solo).unwrap(), TEMPLATE).unwrap();
+    let doc = Document::parse(&output).unwrap();
+    assert_eq!(
+      exported_notes(doc.root_element()),
+      [("7", "false"), ("7", "true")]
+    );
+  }
+
+  #[test]
+  fn export_and_playback_agree_for_mute_and_multiple_solos() {
+    for (first, second, expected) in [
+      ("On", "On", vec!["42", "7"]),
+      ("Solo", "Solo", vec!["42", "7"]),
+      ("Solo", "On", vec!["42"]),
+      ("Mute", "On", vec!["7"]),
+      ("Mute", "Mute", vec![]),
+    ] {
+      let mut song = song();
+      song.state = AppState::new_stub(
+        "Parity".to_owned(),
+        NonZeroU8::new(90).unwrap(),
+        serde_json::from_value(serde_json::json!({
+          "DirectMapped": [
+            {"name": "First", "state": first, "velocity_boundaries": []},
+            {"name": "Second", "state": second, "velocity_boundaries": []}
+          ]
+        }))
+        .unwrap(),
+      );
+      song.patterns.head.num_rows = NonZero::new(1).unwrap();
+      song.patterns.head.tracks = (0..2)
+        .map(|index| Track {
+          notes: vec![note(index, 99, None)],
+        })
+        .collect();
+      let state = song.snapshot();
+      let output = convert(&state, TEMPLATE).unwrap();
+      let document = Document::parse(&output).unwrap();
+      let exported: Vec<_> = exported_notes(document.root_element())
+        .into_iter()
+        .map(|(instrument, _)| instrument)
+        .collect();
+      assert_eq!(exported, expected, "{first}, {second}");
+      assert_eq!(played_template_ids(&state), expected, "{first}, {second}");
+    }
+  }
+
+  #[test]
+  fn export_filters_custom_notes_before_resolution_and_conflict_checks() {
+    let mut song = song();
+    song.state = AppState::new_stub(
+      "Filtered mappings".to_owned(),
+      NonZeroU8::new(90).unwrap(),
+      serde_json::from_value(serde_json::json!({
+        "CustomMapped": [
+          {"name": "First", "state": "Solo", "velocity_boundaries": [],
+           "auto_stop_note": true, "mappings": [{"target_instrument": 0, "output_start": 0}]},
+          {"name": "Second", "state": "On", "velocity_boundaries": [],
+           "auto_stop_note": true, "mappings": [{"target_instrument": 0, "output_start": 0}]},
+          {"name": "Bad mapping", "state": "Mute", "velocity_boundaries": [],
+           "auto_stop_note": false, "mappings": [{"input_max": 35, "target_instrument": 1, "output_start": 0}]},
+          {"name": "Bad target", "state": "Mute", "velocity_boundaries": [],
+           "auto_stop_note": false, "mappings": [{"target_instrument": 127, "output_start": 0}]}
+        ]
+      }))
+      .unwrap(),
+    );
+    song.patterns.head.tracks = (0..5)
+      .map(|index| Track {
+        notes: vec![note(index, 99, None)],
+      })
+      .collect();
+    let snapshot = song.snapshot();
+    let template = enable_first_template_auto_stop();
+    let output = convert(&snapshot, &template).unwrap();
+    let doc = Document::parse(&output).unwrap();
+    assert_eq!(exported_notes(doc.root_element()), [("42", "false")]);
+
+    let mut data = serde_json::to_value(snapshot).unwrap();
+    // Without a solo, an unconfigured index must still reach mapping validation.
+    data["instruments"]["CustomMapped"][0]["state"] = "On".into();
+    assert_export_error(&data, &template, "custom instrument 4 is not configured");
+
+    data["patterns"][0]["tracks"].as_array_mut().unwrap().pop();
+    // The two audible instruments share an auto-stop target.
+    assert_export_error(&data, &template, "would also stop other notes");
+
+    data["instruments"]["CustomMapped"][1]["state"] = "Mute".into();
+    for (index, expected) in [(2, "no mapping for pitch"), (3, "no template instrument")] {
+      data["instruments"]["CustomMapped"][index]["state"] = "On".into();
+      assert_export_error(&data, &template, expected);
+      data["instruments"]["CustomMapped"][index]["state"] = "Mute".into();
+    }
   }
 
   #[test]

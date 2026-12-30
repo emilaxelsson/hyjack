@@ -12,6 +12,14 @@ pub struct InstrumentIndex(pub u8);
 #[serde(transparent)]
 pub struct InstrumentName(pub String);
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum InstrumentState {
+  #[default]
+  On,
+  Mute,
+  Solo,
+}
+
 impl InstrumentIndex {
   pub const MAX: u8 = 99;
   const LARGE_STEP: u8 = 8;
@@ -40,6 +48,9 @@ impl Adjustable for InstrumentIndex {
 pub struct InstrumentMetadata {
   /// Used for display purposes only.
   pub name: InstrumentName,
+
+  #[serde(default)]
+  pub state: InstrumentState,
 
   /// Velocity boundaries for the instrument's layers. The boundaries must be in the range
   /// (0.0, 1.0) and in ascending order.
@@ -75,6 +86,8 @@ pub struct CustomInstrument {
 #[serde(deny_unknown_fields)]
 struct CustomInstrumentData {
   name: InstrumentName,
+  #[serde(default)]
+  state: InstrumentState,
   velocity_boundaries: Vec<f64>,
   auto_stop_note: bool,
   mappings: Vec<PitchMapping>,
@@ -165,6 +178,7 @@ impl TryFrom<CustomInstrumentData> for CustomInstrument {
     Ok(Self {
       metadata: InstrumentMetadata {
         name: data.name,
+        state: data.state,
         velocity_boundaries: data.velocity_boundaries,
       },
       auto_stop_note: data.auto_stop_note,
@@ -219,12 +233,39 @@ impl InstrumentMetadata {
 }
 
 impl Instruments {
-  fn get(&self, index: InstrumentIndex) -> Option<&InstrumentMetadata> {
+  pub fn get(&self, index: InstrumentIndex) -> Option<&InstrumentMetadata> {
     match self {
       Instruments::DirectMapped(instruments) => instruments.get(index.0 as usize),
       Instruments::CustomMapped(instruments) => instruments
         .get(index.0 as usize)
         .map(|instrument| &instrument.metadata),
+    }
+  }
+
+  pub fn get_mut(&mut self, index: InstrumentIndex) -> Option<&mut InstrumentMetadata> {
+    match self {
+      Instruments::DirectMapped(instruments) => instruments.get_mut(index.0 as usize),
+      Instruments::CustomMapped(instruments) => instruments
+        .get_mut(index.0 as usize)
+        .map(|instrument| &mut instrument.metadata),
+    }
+  }
+
+  /// Solos take precedence over on instruments; muted instruments are never audible.
+  /// Unconfigured indices remain audible without a solo so resolution can handle them.
+  pub fn is_audible(&self, index: InstrumentIndex) -> bool {
+    let has_solo = match self {
+      Self::DirectMapped(instruments) => instruments
+        .iter()
+        .any(|instrument| instrument.state == InstrumentState::Solo),
+      Self::CustomMapped(instruments) => instruments
+        .iter()
+        .any(|instrument| instrument.metadata.state == InstrumentState::Solo),
+    };
+    match self.get(index).map(|instrument| instrument.state) {
+      Some(InstrumentState::Solo) => true,
+      Some(InstrumentState::Mute) => false,
+      Some(InstrumentState::On) | None => !has_solo,
     }
   }
 
@@ -333,8 +374,11 @@ mod tests {
 
   #[test]
   fn custom_mappings_resolve_and_round_trip() {
-    let json = custom_instruments();
+    let mut json = custom_instruments();
     let instruments: Instruments = serde_json::from_value(json.clone()).unwrap();
+    for instrument in json["CustomMapped"].as_array_mut().unwrap() {
+      instrument["state"] = json!("On");
+    }
     assert_eq!(serde_json::to_value(&instruments).unwrap(), json);
     for (index, pitch, expected) in [
       (0, 12, (0, 104)),
@@ -410,7 +454,122 @@ mod tests {
       .unwrap()
       .remove("mappings");
     let instruments: Instruments = serde_json::from_value(direct.clone()).unwrap();
+    direct["DirectMapped"][0]["state"] = json!("On");
     assert_eq!(serde_json::to_value(instruments).unwrap(), direct);
+  }
+
+  #[test]
+  fn instrument_states_round_trip_and_reject_invalid_values() {
+    let direct = json!({
+      "DirectMapped": [
+        { "name": "A", "velocity_boundaries": [] },
+        { "name": "B", "velocity_boundaries": [], "state": "Mute" },
+        { "name": "C", "velocity_boundaries": [], "state": "Solo" }
+      ]
+    });
+    let mut custom = custom_instruments();
+    custom["CustomMapped"][1]["state"] = json!("Mute");
+    custom["CustomMapped"][2]["state"] = json!("Solo");
+    for (variant, source) in [("DirectMapped", direct), ("CustomMapped", custom)] {
+      let instruments: Instruments = serde_json::from_value(source.clone()).unwrap();
+      for (index, expected) in [
+        InstrumentState::On,
+        InstrumentState::Mute,
+        InstrumentState::Solo,
+      ]
+      .into_iter()
+      .enumerate()
+      {
+        assert_eq!(
+          instruments.get(InstrumentIndex(index as u8)).unwrap().state,
+          expected
+        );
+      }
+      let serialized = serde_json::to_value(&instruments).unwrap();
+      assert_eq!(serialized[variant][0]["state"], json!("On"));
+      let round_trip: Instruments = serde_json::from_str(&serialized.to_string()).unwrap();
+      assert_eq!(serde_json::to_value(round_trip).unwrap(), serialized);
+
+      for invalid in [
+        json!("on"),
+        json!("Other"),
+        json!(null),
+        json!(false),
+        json!(1),
+      ] {
+        let mut invalid_source = source.clone();
+        invalid_source[variant][0]["state"] = invalid;
+        assert!(serde_json::from_value::<Instruments>(invalid_source.clone()).is_err());
+        assert!(serde_json::from_str::<Instruments>(&invalid_source.to_string()).is_err());
+      }
+    }
+  }
+
+  #[test]
+  fn audibility_uses_instrument_index_and_all_solos() {
+    let mut custom = custom_instruments();
+    custom["CustomMapped"][1]["mappings"][0]["target_instrument"] = json!(1);
+    let custom: Instruments = serde_json::from_value(custom).unwrap();
+    assert_eq!(
+      custom.resolve(InstrumentIndex(0), 36).unwrap(),
+      custom.resolve(InstrumentIndex(1), 36).unwrap()
+    );
+    for mut instruments in [
+      Instruments::DirectMapped(vec![
+        InstrumentMetadata {
+          name: InstrumentName("A".to_owned()),
+          state: InstrumentState::On,
+          velocity_boundaries: vec![],
+        };
+        3
+      ]),
+      custom,
+    ] {
+      for index in 0..=u8::MAX {
+        assert!(instruments.is_audible(InstrumentIndex(index)));
+      }
+      instruments.get_mut(InstrumentIndex(1)).unwrap().state = InstrumentState::Mute;
+      assert!(!instruments.is_audible(InstrumentIndex(1)));
+      assert!(instruments.is_audible(InstrumentIndex(0)));
+      instruments.get_mut(InstrumentIndex(0)).unwrap().state = InstrumentState::Solo;
+      instruments.get_mut(InstrumentIndex(2)).unwrap().state = InstrumentState::Solo;
+      assert!(instruments.is_audible(InstrumentIndex(0)));
+      assert!(!instruments.is_audible(InstrumentIndex(1)));
+      assert!(instruments.is_audible(InstrumentIndex(2)));
+      assert!(!instruments.is_audible(InstrumentIndex(u8::MAX)));
+      instruments.get_mut(InstrumentIndex(0)).unwrap().state = InstrumentState::On;
+      assert!(!instruments.is_audible(InstrumentIndex(0)));
+      instruments.get_mut(InstrumentIndex(2)).unwrap().state = InstrumentState::On;
+      assert!(instruments.is_audible(InstrumentIndex(0)));
+      assert!(instruments.is_audible(InstrumentIndex(u8::MAX)));
+      assert!(instruments.get_mut(InstrumentIndex(u8::MAX)).is_none());
+    }
+  }
+
+  #[test]
+  fn audibility_handles_empty_and_large_instrument_lists() {
+    let empty: Instruments = serde_json::from_value(json!({ "CustomMapped": [] })).unwrap();
+    assert!(empty.is_audible(InstrumentIndex(u8::MAX)));
+    assert!(empty.resolve(InstrumentIndex(u8::MAX), 0).is_err());
+
+    let mut instruments = Instruments::DirectMapped(vec![
+      InstrumentMetadata {
+        name: InstrumentName("Instrument".to_owned()),
+        state: InstrumentState::On,
+        velocity_boundaries: vec![],
+      };
+      257
+    ]);
+    instruments.get_mut(InstrumentIndex(u8::MAX)).unwrap().state = InstrumentState::Solo;
+    assert!(instruments.is_audible(InstrumentIndex(u8::MAX)));
+    assert!(!instruments.is_audible(InstrumentIndex(0)));
+    instruments.get_mut(InstrumentIndex(u8::MAX)).unwrap().state = InstrumentState::On;
+    // Even a solo beyond the representable index range must not wrap to index zero.
+    if let Instruments::DirectMapped(entries) = &mut instruments {
+      entries[256].state = InstrumentState::Solo;
+    }
+    assert!(!instruments.is_audible(InstrumentIndex(0)));
+    assert!(!instruments.is_audible(InstrumentIndex(u8::MAX)));
   }
 
   #[test]
@@ -549,10 +708,12 @@ mod tests {
     let instruments = Instruments::DirectMapped(vec![
       InstrumentMetadata {
         name: InstrumentName("Snare".to_owned()),
+        state: InstrumentState::On,
         velocity_boundaries: vec![],
       },
       InstrumentMetadata {
         name: InstrumentName("Kick".to_owned()),
+        state: InstrumentState::On,
         velocity_boundaries: vec![],
       },
     ]);
@@ -572,6 +733,7 @@ mod tests {
   fn snapping_uses_nearest_layer_midpoint_and_breaks_ties_downward() {
     let instruments = Instruments::DirectMapped(vec![InstrumentMetadata {
       name: InstrumentName("Layered".to_owned()),
+      state: InstrumentState::On,
       velocity_boundaries: vec![0.2, 0.4, 0.8],
     }]);
 
@@ -603,6 +765,7 @@ mod tests {
   fn adjustment_moves_to_next_midpoint_in_requested_direction() {
     let instruments = Instruments::DirectMapped(vec![InstrumentMetadata {
       name: InstrumentName("Layered".to_owned()),
+      state: InstrumentState::On,
       velocity_boundaries: vec![0.2, 0.4, 0.8],
     }]);
 
@@ -639,6 +802,7 @@ mod tests {
   fn instruments_without_boundaries_use_full_velocity_resolution() {
     let instruments = Instruments::DirectMapped(vec![InstrumentMetadata {
       name: InstrumentName("Continuous".to_owned()),
+      state: InstrumentState::On,
       velocity_boundaries: vec![],
     }]);
 

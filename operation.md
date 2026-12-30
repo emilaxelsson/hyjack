@@ -70,6 +70,16 @@ A selection is restored only when its pattern, cursor and bounds are compatible 
 
 
 
+## Instrument mute and solo
+
+Each instrument is `On`, `Mute`, or `Solo`. Muting or soloing replaces its previous state; toggling the same state again restores `On`. Multiple instruments can be soloed. If any instrument is soloed, only soloed instruments are audible; otherwise all except muted instruments are audible. This is decided by Hyjack instrument index before custom pitch mapping, even if instruments share a target. Unconfigured direct-mapped indices remain audible unless a solo is active.
+
+Changes are song edits: they mark the song dirty, are saved with it, and can be undone or redone when playback is stopped. During playback they affect subsequent scheduled note-ons and note-offs immediately, including delayed and looped notes. They do not stop notes already sounding; a suppressed note-off can leave a note sounding until the synthesizer stops it. Existing auto-stop tracking is retained for later audible notes. Keyboard note preview is unaffected.
+
+Timing and song effects, including tempo effects on inaudible notes, still apply. Hydrogen export uses the same audibility rule and omits inaudible notes before mapping and conflict checks; the template's instrument entries remain intact.
+
+
+
 ## Auto-stop in Hydrogen export
 
 For a custom instrument with `auto_stop_note` enabled, playback stops its previous note before playing the next one. Hydrogen export preserves this behavior in the following way:
@@ -94,3 +104,5 @@ Due to these limitations, the Hydrogen export reports an error when it cannot pr
 ## JSON representation
 
 When loading a song, Hyjack rejects unknown fields, including in patterns, notes, sequence, and focus. A song containing fields added by a newer version may therefore require that version to open.
+
+Each instrument in either `DirectMapped` or `CustomMapped` may have a `state` field with the exact string value `"On"`, `"Mute"`, or `"Solo"`. A missing field defaults to `"On"`.
