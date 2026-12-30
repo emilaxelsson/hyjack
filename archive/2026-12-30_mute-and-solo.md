@@ -130,4 +130,8 @@ Implementation:
   conflict checks, preserving timing, effects, and template instruments.
   Validated with `cargo build`, `cargo +nightly fmt`, `cargo clippy`, and
   `cargo test`.
-- Steps 5–6: remaining.
+- Step 5: complete. The session-only instrument list supports navigation, mute
+  and solo, playback and global controls, dialog priority, and enhanced-keyboard
+  compatibility. Validated with `cargo build`, `cargo +nightly fmt`,
+  `cargo clippy`, and `cargo test`.
+- Step 6: remaining.

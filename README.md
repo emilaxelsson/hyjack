@@ -149,6 +149,7 @@ Some of the keyboard shortcuts (e.g. `Ctrl+Enter`) only work with the [Kitty key
   * `Space` – Start/stop playback
   * `Ctrl+s` – Save the song to file
   * `Ctrl+q` – Quit the application
+  * `Ctrl+m` – Open the instrument list; use `m` to toggle mute, `s` to toggle solo, and `Esc` to close.
 
 When playback is stopped and no input dialog is open:
 

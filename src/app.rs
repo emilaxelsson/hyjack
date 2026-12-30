@@ -22,6 +22,7 @@ use crate::state::{AppState, DELETE_LAST_SONG_PATTERN_ERROR};
 use crate::terminal::{TerminalSession, draw_with_cursor};
 use crate::ui::common::{Component, ComponentAction, UIMode};
 use crate::ui::component::input_dialog::InputDialog;
+use crate::ui::component::instrument_list::InstrumentList;
 use crate::ui::render::pattern::scroll_cursor_into_view;
 use crate::ui::render::style::{ERROR_BANNER_STYLE, INFO_BANNER_STYLE};
 use crate::ui::render::{DrawState, draw_ui, scroll_focused_sequence_into_view};
@@ -3613,13 +3614,223 @@ mod tests {
       Ok((result, context.show_history))
     }
 
+    fn dispatch_list(
+      &mut self,
+      mode: &UIMode,
+      key: KeyEvent,
+      list: &mut InstrumentList,
+      path: &Path,
+    ) -> HandleEventResult {
+      let mut midi = SilentMidiSink;
+      let mut context = EventContext {
+        sequence_scroll_state: &mut self.sequence_scroll,
+        pattern_scroll_state: &mut self.pattern_scroll,
+        viewports: Viewports {
+          sequence_height: 1,
+          pattern_size: Size::new(40, 2),
+        },
+        optional_dialog: &mut self.dialog,
+        song_file_path: path,
+        player: &mut self.player,
+        midi: &mut midi,
+        clipboard: &mut self.clipboard,
+        now: Instant::now(),
+        show_history: false,
+      };
+      handle_event_with_instruments(mode, Event::Key(key), &mut self.state, &mut context, list)
+        .unwrap()
+    }
+
     fn dispatch_element(&mut self, key: KeyCode) -> HandleEventResult {
       self
         .dispatch(&UIMode::EditPatternElement, KeyEvent::from(key))
         .unwrap()
         .0
     }
+  }
 
+  #[test]
+  fn instrument_list_routes_keys_and_preserves_editor_context() {
+    use crate::state::instruments::InstrumentState;
+
+    let mut harness = HistoryHarness::new(test_state(), Player::default());
+    let mut list = InstrumentList::default();
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("song.json");
+    let mode = UIMode::EditPattern;
+    let original_focus = harness.state.focus.clone();
+    let ctrl_m = KeyEvent::new(KeyCode::Char('m'), KeyModifiers::CONTROL);
+
+    harness.dialog = Some(pattern_title_dialog(&harness.state));
+    harness.dispatch_list(&mode, ctrl_m, &mut list, &path);
+    assert!(!list.visible);
+    harness.dialog = None;
+    let enter = harness.dispatch_list(&mode, KeyCode::Enter.into(), &mut list, &path);
+    assert_eq!(enter.new_mode, Some(UIMode::EditPatternElement));
+    assert!(!list.visible);
+    harness.dispatch_list(&mode, ctrl_m, &mut list, &path);
+    assert!(list.visible);
+    harness.dispatch_list(&mode, KeyCode::Char('m').into(), &mut list, &path);
+    assert_eq!(
+      harness
+        .state
+        .instruments()
+        .get(InstrumentIndex(0))
+        .unwrap()
+        .state,
+      InstrumentState::Mute
+    );
+    assert!(harness.state.has_unsaved_changes());
+    harness.dispatch_list(&mode, KeyCode::Char('a').into(), &mut list, &path);
+    assert_eq!(harness.state.focus, original_focus);
+    harness.dispatch_list(&mode, undo_shortcut(), &mut list, &path);
+    assert_eq!(
+      harness
+        .state
+        .instruments()
+        .get(InstrumentIndex(0))
+        .unwrap()
+        .state,
+      InstrumentState::On
+    );
+    harness.dispatch_list(&mode, redo_shortcut(), &mut list, &path);
+    harness.dispatch_list(
+      &mode,
+      KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL),
+      &mut list,
+      &path,
+    );
+    assert!(path.exists());
+    assert!(!harness.state.has_unsaved_changes());
+    assert!(
+      harness
+        .dispatch_list(
+          &mode,
+          KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL),
+          &mut list,
+          &path,
+        )
+        .quit
+    );
+    harness.dispatch_list(&mode, KeyCode::Esc.into(), &mut list, &path);
+    assert!(!list.visible);
+    assert_eq!(harness.state.focus, original_focus);
+  }
+
+  #[test]
+  fn instrument_list_keeps_playback_running_and_blocks_history() {
+    use crate::state::instruments::InstrumentState;
+
+    let mut harness = HistoryHarness::new(test_state(), Player::default());
+    let mut list = InstrumentList::default();
+    let path = Path::new("unused.json");
+    let editor = UIMode::EditSequence;
+    harness.dispatch_list(
+      &editor,
+      KeyEvent::new(KeyCode::Char('m'), KeyModifiers::CONTROL),
+      &mut list,
+      path,
+    );
+    let mode = harness
+      .dispatch_list(&editor, KeyCode::Char(' ').into(), &mut list, path)
+      .new_mode
+      .unwrap();
+    assert!(matches!(mode, UIMode::Player { .. }));
+    harness.dispatch_list(&mode, KeyCode::Char('s').into(), &mut list, path);
+    harness.dispatch_list(&mode, undo_shortcut(), &mut list, path);
+    assert_eq!(
+      harness
+        .state
+        .instruments()
+        .get(InstrumentIndex(0))
+        .unwrap()
+        .state,
+      InstrumentState::Solo
+    );
+    let deadline = harness.player.next_deadline().unwrap();
+    let (_, ticked) = poll_and_process_playback(
+      &mode,
+      &harness.state,
+      &mut harness.player,
+      &mut SilentMidiSink,
+      || deadline,
+      |_| Ok(false),
+    )
+    .unwrap();
+    assert!(ticked);
+    let result = harness.dispatch_list(&mode, KeyCode::Char(' ').into(), &mut list, path);
+    assert_eq!(result.new_mode, Some(editor));
+    assert!(list.visible);
+    assert!(harness.player.next_deadline().is_none());
+  }
+
+  #[test]
+  fn opening_instrument_list_ends_grouped_element_edit() {
+    let mut harness = element_history_harness();
+    let mode = UIMode::EditPatternElement;
+    let mut list = InstrumentList::default();
+    harness.dispatch_element(KeyCode::Up);
+    assert_eq!(harness.state.undo_history().len(), 2);
+    harness.dispatch_list(
+      &mode,
+      KeyEvent::new(KeyCode::Char('m'), KeyModifiers::CONTROL),
+      &mut list,
+      Path::new("unused.json"),
+    );
+    harness.dispatch_list(
+      &mode,
+      KeyCode::Esc.into(),
+      &mut list,
+      Path::new("unused.json"),
+    );
+    harness.dispatch_element(KeyCode::Up);
+    assert_eq!(harness.state.undo_history().len(), 3);
+  }
+
+  #[test]
+  fn instrument_overlay_clears_editor_and_handles_small_frames() {
+    use ratatui::widgets::Paragraph;
+
+    let state = minimal_song();
+    let player = Player::default();
+    let mut list = InstrumentList::default();
+    for (width, height) in [(1, 1), (2, 2), (40, 8)] {
+      let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+      terminal
+        .draw(|frame| {
+          draw_ui(
+            frame,
+            DrawState {
+              app: &state,
+              player: &player,
+              mode: &UIMode::EditPattern,
+            },
+            &mut ScrollViewState::default(),
+            &mut ScrollViewState::default(),
+            None,
+            None,
+          );
+          let area = frame.area();
+          frame.render_widget(
+            Paragraph::new("XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX"),
+            ratatui::layout::Rect::new(
+              area.x,
+              area.y + area.height.saturating_sub(1),
+              area.width,
+              1,
+            ),
+          );
+          list.draw(frame, &state);
+        })
+        .unwrap();
+      if height == 8 {
+        let buffer = terminal.backend().buffer();
+        assert_eq!(buffer[(39, 7)].symbol(), " ");
+      }
+    }
+  }
+
+  impl HistoryHarness {
     fn dispatch_pattern(&mut self, key: KeyEvent) -> HandleEventResult {
       self.dispatch(&UIMode::EditPattern, key).unwrap().0
     }
@@ -4874,6 +5085,50 @@ fn handle_clipboard_shortcut(
   })
 }
 
+fn handle_event_with_instruments(
+  mode: &UIMode,
+  event: Event,
+  state: &mut AppState,
+  context: &mut EventContext<'_>,
+  instruments: &mut InstrumentList,
+) -> Result<HandleEventResult> {
+  if context.optional_dialog.is_some() {
+    return handle_event(mode, event, state, context);
+  }
+  if let Event::Key(key) = event {
+    if key.code == KeyCode::Char('m') && key.modifiers == KeyModifiers::CONTROL {
+      if !instruments.visible {
+        instruments.open(state);
+      }
+      return Ok(HandleEventResult {
+        handled: true,
+        ..Default::default()
+      });
+    }
+    if instruments.visible {
+      let global = matches!(
+        (key.code, key.modifiers),
+        (KeyCode::Char(' '), KeyModifiers::NONE)
+          | (KeyCode::Char('s' | 'q' | 'z' | 'y'), KeyModifiers::CONTROL)
+      ) || matches!(
+        (key.code, key.modifiers),
+        (KeyCode::Char('z' | 'Z'), modifiers)
+          if modifiers == KeyModifiers::CONTROL | KeyModifiers::SHIFT
+      );
+      if !global {
+        instruments.handle_key(key, state)?;
+        return Ok(HandleEventResult {
+          handled: true,
+          ..Default::default()
+        });
+      }
+    }
+  } else if instruments.visible {
+    return Ok(HandleEventResult::default());
+  }
+  handle_event(mode, event, state, context)
+}
+
 fn handle_event(
   mode: &UIMode,
   event: Event,
@@ -5306,6 +5561,7 @@ pub fn run_app(
   let mut clipboard = SessionClipboard::default();
   let mut sequence_scroll_state = ScrollViewState::default();
   let mut pattern_scroll_state = ScrollViewState::default();
+  let mut instrument_list = InstrumentList::default();
   let mut viewports = Viewports {
     sequence_height: 1,
     pattern_size: Size::new(1, 1),
@@ -5329,14 +5585,34 @@ pub fn run_app(
         },
         &mut sequence_scroll_state,
         &mut pattern_scroll_state,
-        banner
-          .as_ref()
-          .map(|banner| (banner.text.as_str(), banner.style)),
-        dialog.as_ref(),
+        if instrument_list.visible {
+          None
+        } else {
+          banner
+            .as_ref()
+            .map(|banner| (banner.text.as_str(), banner.style))
+        },
+        if instrument_list.visible {
+          None
+        } else {
+          dialog.as_ref()
+        },
       );
       viewports.sequence_height = sequence_height;
       viewports.pattern_size = pattern_size;
-      cursor
+      if instrument_list.visible {
+        instrument_list.draw(frame, &state);
+        let cursor = dialog.as_ref().and_then(|dialog| dialog.draw(frame));
+        if let Some(banner) = &banner {
+          frame.render_widget(
+            crate::ui::widgets::banner::Banner::new(&banner.text).style(banner.style),
+            frame.area(),
+          );
+        }
+        cursor
+      } else {
+        cursor
+      }
     })?;
 
     let (input_ready, ticked) =
@@ -5367,7 +5643,13 @@ pub fn run_app(
           now: Instant::now(),
           show_history: false,
         };
-        let result = handle_event(&mode, event, &mut state, &mut context)?;
+        let result = handle_event_with_instruments(
+          &mode,
+          event,
+          &mut state,
+          &mut context,
+          &mut instrument_list,
+        )?;
         (result, context.show_history)
       };
 
