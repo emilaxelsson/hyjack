@@ -251,6 +251,7 @@ impl Instruments {
     }
   }
 
+  /// Solos take precedence over on instruments; muted instruments are never audible.
   /// Unconfigured indices remain audible without a solo so resolution can handle them.
   pub fn is_audible(&self, index: InstrumentIndex) -> bool {
     let has_solo = match self {
@@ -508,6 +509,11 @@ mod tests {
   fn audibility_uses_instrument_index_and_all_solos() {
     let mut custom = custom_instruments();
     custom["CustomMapped"][1]["mappings"][0]["target_instrument"] = json!(1);
+    let custom: Instruments = serde_json::from_value(custom).unwrap();
+    assert_eq!(
+      custom.resolve(InstrumentIndex(0), 36).unwrap(),
+      custom.resolve(InstrumentIndex(1), 36).unwrap()
+    );
     for mut instruments in [
       Instruments::DirectMapped(vec![
         InstrumentMetadata {
@@ -517,7 +523,7 @@ mod tests {
         };
         3
       ]),
-      serde_json::from_value(custom).unwrap(),
+      custom,
     ] {
       for index in 0..=u8::MAX {
         assert!(instruments.is_audible(InstrumentIndex(index)));
@@ -558,6 +564,7 @@ mod tests {
     assert!(instruments.is_audible(InstrumentIndex(u8::MAX)));
     assert!(!instruments.is_audible(InstrumentIndex(0)));
     instruments.get_mut(InstrumentIndex(u8::MAX)).unwrap().state = InstrumentState::On;
+    // Even a solo beyond the representable index range must not wrap to index zero.
     if let Instruments::DirectMapped(entries) = &mut instruments {
       entries[256].state = InstrumentState::Solo;
     }
