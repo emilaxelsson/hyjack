@@ -5,7 +5,7 @@ pub mod style;
 mod track;
 
 use ratatui::Frame;
-use ratatui::layout::Size;
+use ratatui::layout::{Position, Size};
 use ratatui::style::Style;
 use tui_scrollview::ScrollViewState;
 
@@ -26,6 +26,8 @@ pub struct DrawState<'a> {
   pub mode: &'a UIMode,
 }
 
+/// Draw the UI and return the sequence viewport height, pattern viewport size,
+/// and cursor position. A dialog cursor takes precedence over the panel cursor.
 pub fn draw_ui(
   frame: &mut Frame,
   draw_state: DrawState,
@@ -33,7 +35,7 @@ pub fn draw_ui(
   pattern_scroll_state: &mut ScrollViewState,
   optional_banner: Option<(&str, Style)>,
   optional_dialog: Option<&InputDialog<AppState>>,
-) -> (u16, Size) {
+) -> (u16, Size, Option<Position>) {
   let DrawState { app, player, mode } = draw_state;
 
   // Set default colors for the entire frame
@@ -50,7 +52,7 @@ pub fn draw_ui(
     sequence_is_active,
     sequence_scroll_state,
   );
-  let pattern_viewport_size = draw_pattern_panel(
+  let (pattern_viewport_size, mut cursor) = draw_pattern_panel(
     frame,
     mode,
     app,
@@ -60,12 +62,12 @@ pub fn draw_ui(
   );
 
   if let Some(dialog) = optional_dialog {
-    dialog.draw(frame);
+    cursor = dialog.draw(frame).or(cursor);
   }
 
   if let Some((text, style)) = optional_banner {
     frame.render_widget(Banner::new(text).style(style), frame.area());
   }
 
-  (sequence_viewport_height, pattern_viewport_size)
+  (sequence_viewport_height, pattern_viewport_size, cursor)
 }

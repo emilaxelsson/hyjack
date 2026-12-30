@@ -2,7 +2,7 @@ use std::io;
 
 use crossterm::event::{Event, KeyCode};
 use ratatui::Frame;
-use ratatui::layout::Rect;
+use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Text};
 use ratatui::widgets::Paragraph;
@@ -104,7 +104,7 @@ impl<S> InputDialog<S> {
 impl<S> Component for InputDialog<S> {
   type State = S;
 
-  fn draw(&self, frame: &mut Frame) {
+  fn draw(&self, frame: &mut Frame) -> Option<Position> {
     let popup_width = frame
       .area()
       .width
@@ -116,9 +116,9 @@ impl<S> Component for InputDialog<S> {
     let mut popup_state = PopupState::default();
 
     frame.render_stateful_widget(popup, frame.area(), &mut popup_state);
-    if let Some(area) = *popup_state.area() {
-      frame.set_cursor_position(self.cursor_position(area));
-    }
+    popup_state
+      .area()
+      .map(|area| self.cursor_position(area).into())
   }
 
   fn handle_event(&mut self, event: Event, state: &mut S) -> io::Result<ComponentAction> {

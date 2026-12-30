@@ -23,7 +23,8 @@ pub enum UIMode {
 pub trait Component {
   type State;
 
-  fn draw(&self, frame: &mut Frame);
+  /// Draw the component and return its desired cursor position, if any.
+  fn draw(&self, frame: &mut Frame) -> Option<Position>;
   fn handle_event(&mut self, event: Event, state: &mut Self::State) -> io::Result<ComponentAction>;
 }
 

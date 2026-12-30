@@ -12,9 +12,31 @@ use crossterm::execute;
 use crossterm::terminal::{
   EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
-use ratatui::Terminal;
-use ratatui::backend::CrosstermBackend;
+use ratatui::backend::{Backend, CrosstermBackend};
+use ratatui::layout::Position;
+use ratatui::style::{Modifier, Style};
+use ratatui::{Frame, Terminal};
 use signal_hook::consts::SIGINT;
+
+/// Draw a steady cursor as part of the frame, keeping the terminal cursor hidden.
+///
+/// This prevents flicker from cell updates and repeated cursor visibility changes.
+/// The render callback returns the cursor position and must not set the frame's
+/// hardware cursor. Positions outside the frame are not drawn.
+pub(crate) fn draw_with_cursor<B: Backend>(
+  terminal: &mut Terminal<B>,
+  render: impl FnOnce(&mut Frame) -> Option<Position>,
+) -> std::result::Result<(), B::Error> {
+  terminal.hide_cursor()?;
+  terminal.draw(|frame| {
+    if let Some(position) = render(frame)
+      && let Some(cell) = frame.buffer_mut().cell_mut(position)
+    {
+      cell.set_style(Style::new().add_modifier(Modifier::REVERSED));
+    }
+  })?;
+  Ok(())
+}
 
 pub struct PromptInterrupts {
   default_action: Arc<AtomicBool>,
@@ -307,6 +329,58 @@ impl Drop for TerminalSession {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn rendering_keeps_terminal_cursor_hidden_between_frames() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use ratatui::layout::Rect;
+    use ratatui::widgets::Paragraph;
+    use ratatui::{TerminalOptions, Viewport};
+
+    #[derive(Clone, Default)]
+    struct Output(Rc<RefCell<Vec<u8>>>);
+    impl Write for Output {
+      fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.borrow_mut().extend_from_slice(bytes);
+        Ok(bytes.len())
+      }
+
+      fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+      }
+    }
+
+    let output = Output::default();
+    let backend = CrosstermBackend::new(output.clone());
+    let mut terminal = Terminal::with_options(
+      backend,
+      TerminalOptions {
+        viewport: Viewport::Fixed(Rect::new(0, 0, 10, 4)),
+      },
+    )
+    .unwrap();
+    // Cover an unchanged cursor, a move, clipping, and a frame with no cursor.
+    for (text, cursor) in [
+      ("first", Some(Position::new(4, 2))),
+      ("first", Some(Position::new(4, 2))),
+      ("second", Some(Position::new(4, 1))),
+      ("outside", Some(Position::new(10, 4))),
+      ("hidden", None),
+    ] {
+      output.0.borrow_mut().clear();
+      draw_with_cursor(&mut terminal, |frame| {
+        frame.render_widget(Paragraph::new(text), frame.area());
+        cursor
+      })
+      .unwrap();
+      let output = output.0.borrow();
+      let output = std::str::from_utf8(&output).unwrap();
+      assert!(output.starts_with("\x1b[?25l"), "{output:?}");
+      assert!(!output.contains("\x1b[?25h"), "{output:?}");
+    }
+  }
 
   #[cfg(unix)]
   const PROMPT_SIGINT_CHILD: &str = "HYJACK_TEST_PROMPT_SIGINT";

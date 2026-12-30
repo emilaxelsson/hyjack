@@ -19,7 +19,7 @@ use crate::state::pattern::{
   Effect, Note, NoteEffect, Octave, PatternPosition, Semitone, SongEffect, TrackColumn,
 };
 use crate::state::{AppState, DELETE_LAST_SONG_PATTERN_ERROR};
-use crate::terminal::TerminalSession;
+use crate::terminal::{TerminalSession, draw_with_cursor};
 use crate::ui::common::{Component, ComponentAction, UIMode};
 use crate::ui::component::input_dialog::InputDialog;
 use crate::ui::render::pattern::scroll_cursor_into_view;
@@ -2433,6 +2433,94 @@ mod tests {
         );
       })
       .unwrap();
+  }
+
+  struct CursorRenderTest {
+    state: AppState,
+    player: Player,
+    terminal: Terminal<TestBackend>,
+    sequence_scroll: ScrollViewState,
+    pattern_scroll: ScrollViewState,
+  }
+
+  impl CursorRenderTest {
+    fn new() -> Self {
+      let mut state = minimal_song();
+      state.test_patterns_mut()[0].num_rows = std::num::NonZero::new(12).unwrap();
+      state.focus.row_index = 4;
+      Self {
+        state,
+        player: Player::default(),
+        terminal: Terminal::new(TestBackend::new(80, 24)).unwrap(),
+        sequence_scroll: ScrollViewState::default(),
+        pattern_scroll: ScrollViewState::default(),
+      }
+    }
+
+    fn render(
+      &mut self,
+      mode: &UIMode,
+      dialog: Option<&InputDialog<AppState>>,
+    ) -> Option<ratatui::layout::Position> {
+      use ratatui::style::Modifier;
+
+      draw_with_cursor(&mut self.terminal, |frame| {
+        let (_, _, cursor) = draw_ui(
+          frame,
+          DrawState {
+            app: &self.state,
+            player: &self.player,
+            mode,
+          },
+          &mut self.sequence_scroll,
+          &mut self.pattern_scroll,
+          None,
+          dialog,
+        );
+        cursor
+      })
+      .unwrap();
+      assert!(!self.terminal.backend().cursor_visible());
+      let buffer = self.terminal.backend().buffer();
+      let mut cursor_cells = buffer
+        .area
+        .positions()
+        .filter(|&position| buffer[position].modifier.contains(Modifier::REVERSED));
+      let cursor = cursor_cells.next();
+      assert_eq!(cursor_cells.next(), None);
+      cursor
+    }
+  }
+
+  #[test]
+  fn cursor_remains_steady_and_follows_pattern_navigation() {
+    let mut ui = CursorRenderTest::new();
+    let before = ui.render(&UIMode::EditPattern, None).unwrap();
+    assert_eq!(ui.render(&UIMode::EditPattern, None), Some(before));
+    edit_pattern_key(&mut ui.state, KeyCode::Up.into());
+    let after = ui.render(&UIMode::EditPattern, None).unwrap();
+    assert_eq!(after.x, before.x);
+    assert_eq!(after.y + 1, before.y);
+  }
+
+  #[test]
+  fn dialog_cursor_takes_precedence_over_pattern_cursor() {
+    let mut ui = CursorRenderTest::new();
+    let pattern_cursor = ui.render(&UIMode::EditPattern, None).unwrap();
+    let dialog = pattern_title_dialog(&ui.state);
+    let dialog_cursor = ui.render(&UIMode::EditPattern, Some(&dialog)).unwrap();
+    assert_ne!(dialog_cursor, pattern_cursor);
+    assert_eq!(ui.render(&UIMode::EditPattern, None), Some(pattern_cursor));
+  }
+
+  #[test]
+  fn cursor_visibility_follows_active_mode() {
+    let mut ui = CursorRenderTest::new();
+    assert!(ui.render(&UIMode::EditSequence, None).is_none());
+    assert!(
+      ui.render(&UIMode::EditSetting(EditorSettingFocus::Octave), None)
+        .is_some()
+    );
   }
 
   #[test]
@@ -5229,8 +5317,8 @@ pub fn run_app(
       banner = Some(warning);
     }
 
-    terminal.draw(|frame| {
-      (viewports.sequence_height, viewports.pattern_size) = draw_ui(
+    draw_with_cursor(terminal, |frame| {
+      let (sequence_height, pattern_size, cursor) = draw_ui(
         frame,
         DrawState {
           app: &state,
@@ -5244,6 +5332,9 @@ pub fn run_app(
           .map(|banner| (banner.text.as_str(), banner.style)),
         dialog.as_ref(),
       );
+      viewports.sequence_height = sequence_height;
+      viewports.pattern_size = pattern_size;
+      cursor
     })?;
 
     let (input_ready, ticked) =

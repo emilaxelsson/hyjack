@@ -333,7 +333,7 @@ fn draw_pattern_details(
   editor_instrument_name: &str,
   focused_setting: Option<EditorSettingFocus>,
   area: Rect,
-) {
+) -> Option<Position> {
   let instr_ix = note
     .note
     .as_ref()
@@ -386,13 +386,13 @@ fn draw_pattern_details(
     Some(EditorSettingFocus::Velocity) => Position { x: 29, y: 1 },
     Some(EditorSettingFocus::Step) => Position { x: 39, y: 1 },
     Some(EditorSettingFocus::Instrument) => Position { x: 50, y: 1 },
-    None => return,
+    None => return None,
   };
   let cursor_pos = Position {
     x: area.x.saturating_add(cursor_pos.x),
     y: area.y.saturating_add(cursor_pos.y),
   };
-  frame.set_cursor_position(cursor_pos);
+  Some(cursor_pos)
 }
 
 pub fn draw_pattern_panel(
@@ -402,7 +402,7 @@ pub fn draw_pattern_panel(
   is_active: bool,
   pattern_scroll_state: &mut ScrollViewState,
   area: Rect,
-) -> Size {
+) -> (Size, Option<Position>) {
   let [pattern_area, details_area] = Layout::default()
     .direction(Direction::Vertical)
     .constraints([Constraint::Min(0), Constraint::Length(2)])
@@ -517,10 +517,9 @@ pub fn draw_pattern_panel(
   );
 
   let focus_position = pattern_focus_position(state);
-  if is_active && is_focus_visible(focus_position, scroll_offset, viewport_size) {
-    let cursor_pos = get_absolute_position(current_notes_area, scroll_offset, focus_position);
-    frame.set_cursor_position(cursor_pos);
-  }
+  let pattern_cursor = (is_active
+    && is_focus_visible(focus_position, scroll_offset, viewport_size))
+  .then(|| get_absolute_position(current_notes_area, scroll_offset, focus_position));
   let current_note = current_pattern.get_note(state.focus.row_index, state.focus.track_index);
   let current_instrument = current_note
     .clone()
@@ -541,7 +540,7 @@ pub fn draw_pattern_panel(
     _ => None,
   };
 
-  draw_pattern_details(
+  let details_cursor = draw_pattern_details(
     frame,
     note_info,
     state.editor_settings,
@@ -550,7 +549,7 @@ pub fn draw_pattern_panel(
     details_area,
   );
 
-  viewport_size
+  (viewport_size, details_cursor.or(pattern_cursor))
 }
 
 #[cfg(test)]
@@ -597,7 +596,10 @@ mod tests {
     let active = matches!(mode, UIMode::EditPattern | UIMode::EditPatternElement);
     terminal
       .draw(|frame| {
-        draw_pattern_panel(frame, mode, state, active, scroll, frame.area());
+        let (_, cursor) = draw_pattern_panel(frame, mode, state, active, scroll, frame.area());
+        if let Some(cursor) = cursor {
+          frame.set_cursor_position(cursor);
+        }
       })
       .unwrap();
   }
