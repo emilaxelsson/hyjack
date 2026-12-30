@@ -850,6 +850,23 @@ mod tests {
     child(node, name).unwrap().text().unwrap()
   }
 
+  fn exported_notes<'a>(root: Node<'a, '_>) -> Vec<(&'a str, &'a str)> {
+    child(root, "patternList")
+      .unwrap()
+      .descendants()
+      .filter(|node| node.has_tag_name("note"))
+      .map(|node| (text(node, "instrument"), text(node, "note_off")))
+      .collect()
+  }
+
+  fn assert_export_error(song: &serde_json::Value, template: &str, expected: &str) {
+    let error = format!(
+      "{:#}",
+      convert(&serde_json::from_value(song.clone()).unwrap(), template).unwrap_err()
+    );
+    assert!(error.contains(expected), "{error}");
+  }
+
   #[test]
   fn export_filters_direct_instruments_but_retains_tempo_and_template() {
     let mut song = song();
@@ -879,13 +896,8 @@ mod tests {
     let output = convert(&song.snapshot(), TEMPLATE).unwrap();
     let doc = Document::parse(&output).unwrap();
     let root = doc.root_element();
-    let notes: Vec<_> = child(root, "patternList")
-      .unwrap()
-      .descendants()
-      .filter(|node| node.has_tag_name("note"))
-      .map(|node| (text(node, "instrument"), text(node, "note_off")))
-      .collect();
-    assert_eq!(notes, [("42", "false"), ("42", "true")]);
+    // Template indices 0 and 1 map to Hydrogen IDs 42 and 7.
+    assert_eq!(exported_notes(root), [("42", "false"), ("42", "true")]);
     assert_eq!(
       child(root, "instrumentList")
         .unwrap()
@@ -913,13 +925,10 @@ mod tests {
     solo["instruments"]["DirectMapped"][1]["state"] = "Solo".into();
     let output = convert(&serde_json::from_value(solo).unwrap(), TEMPLATE).unwrap();
     let doc = Document::parse(&output).unwrap();
-    let notes: Vec<_> = child(doc.root_element(), "patternList")
-      .unwrap()
-      .descendants()
-      .filter(|node| node.has_tag_name("note"))
-      .map(|node| (text(node, "instrument"), text(node, "note_off")))
-      .collect();
-    assert_eq!(notes, [("7", "false"), ("7", "true")]);
+    assert_eq!(
+      exported_notes(doc.root_element()),
+      [("7", "false"), ("7", "true")]
+    );
   }
 
   #[test]
@@ -951,41 +960,21 @@ mod tests {
     let template = enable_first_template_auto_stop();
     let output = convert(&snapshot, &template).unwrap();
     let doc = Document::parse(&output).unwrap();
-    assert_eq!(
-      child(doc.root_element(), "patternList")
-        .unwrap()
-        .descendants()
-        .filter(|node| node.has_tag_name("note"))
-        .count(),
-      1
-    );
+    assert_eq!(exported_notes(doc.root_element()), [("42", "false")]);
 
     let mut data = serde_json::to_value(snapshot).unwrap();
+    // Without a solo, an unconfigured index must still reach mapping validation.
     data["instruments"]["CustomMapped"][0]["state"] = "On".into();
-    let error = format!(
-      "{:#}",
-      convert(&serde_json::from_value(data.clone()).unwrap(), &template).unwrap_err()
-    );
-    assert!(
-      error.contains("custom instrument 4 is not configured"),
-      "{error}"
-    );
+    assert_export_error(&data, &template, "custom instrument 4 is not configured");
 
     data["patterns"][0]["tracks"].as_array_mut().unwrap().pop();
-    let error = format!(
-      "{:#}",
-      convert(&serde_json::from_value(data.clone()).unwrap(), &template).unwrap_err()
-    );
-    assert!(error.contains("would also stop other notes"), "{error}");
+    // The two audible instruments share an auto-stop target.
+    assert_export_error(&data, &template, "would also stop other notes");
 
     data["instruments"]["CustomMapped"][1]["state"] = "Mute".into();
     for (index, expected) in [(2, "no mapping for pitch"), (3, "no template instrument")] {
       data["instruments"]["CustomMapped"][index]["state"] = "On".into();
-      let error = format!(
-        "{:#}",
-        convert(&serde_json::from_value(data.clone()).unwrap(), &template).unwrap_err()
-      );
-      assert!(error.contains(expected), "{error}");
+      assert_export_error(&data, &template, expected);
       data["instruments"]["CustomMapped"][index]["state"] = "Mute".into();
     }
   }
