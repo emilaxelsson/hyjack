@@ -1550,7 +1550,7 @@ mod tests {
   }
 
   #[test]
-  fn instrument_no_ops_and_invalid_requests_preserve_history_and_end_slot_groups() {
+  fn instrument_no_ops_and_invalid_requests_end_slot_groups() {
     for invalid in [false, true] {
       let (mut state, mut target) = element_fixture(false);
       target.column = TrackColumn::Velocity;
@@ -1577,7 +1577,10 @@ mod tests {
       assert!(state.redo_history().is_empty());
       assert_eq!(state.undo_history().len(), undo.len() + 1);
     }
+  }
 
+  #[test]
+  fn instrument_no_ops_and_invalid_requests_preserve_redo_and_clean_state() {
     let (mut state, _) = element_fixture(false);
     let index = InstrumentIndex(0);
     assert!(
