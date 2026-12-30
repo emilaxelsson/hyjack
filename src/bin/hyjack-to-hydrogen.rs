@@ -156,6 +156,9 @@ fn collect_row_events(
       .and_then(Option::as_ref)
       .and_then(Slot::note)
     {
+      if !instruments.is_audible(note.instrument) {
+        continue;
+      }
       ensure!(
         note.octave.0 <= Note::MAX_OCTAVE
           && note.semitone.0 <= Note::MAX_SEMITONE
@@ -845,6 +848,146 @@ mod tests {
 
   fn text<'a>(node: Node<'a, '_>, name: &str) -> &'a str {
     child(node, name).unwrap().text().unwrap()
+  }
+
+  #[test]
+  fn export_filters_direct_instruments_but_retains_tempo_and_template() {
+    let mut song = song();
+    song.state = AppState::new_stub(
+      "Filtered".to_owned(),
+      NonZeroU8::new(90).unwrap(),
+      serde_json::from_value(serde_json::json!({
+        "DirectMapped": [
+          {"name": "On", "state": "On", "velocity_boundaries": []},
+          {"name": "Muted", "state": "Mute", "velocity_boundaries": []}
+        ]
+      }))
+      .unwrap(),
+    );
+    song.patterns.head.num_rows = NonZero::new(2).unwrap();
+    song.patterns.head.tracks = vec![
+      Track {
+        notes: vec![
+          note(1, 99, Some(Effect::Song(SongEffect::SetTempo(value(20))))),
+          note(1, 0, None),
+        ],
+      },
+      Track {
+        notes: vec![note(0, 99, None), note(0, 0, None)],
+      },
+    ];
+    let output = convert(&song.snapshot(), TEMPLATE).unwrap();
+    let doc = Document::parse(&output).unwrap();
+    let root = doc.root_element();
+    let notes: Vec<_> = child(root, "patternList")
+      .unwrap()
+      .descendants()
+      .filter(|node| node.has_tag_name("note"))
+      .map(|node| (text(node, "instrument"), text(node, "note_off")))
+      .collect();
+    assert_eq!(notes, [("42", "false"), ("42", "true")]);
+    assert_eq!(
+      child(root, "instrumentList")
+        .unwrap()
+        .children()
+        .filter(Node::is_element)
+        .count(),
+      2
+    );
+    let marker = child(root, "BPMTimeLine")
+      .unwrap()
+      .children()
+      .find(Node::is_element)
+      .unwrap();
+    assert_eq!((text(marker, "BAR"), text(marker, "BPM")), ("0", "120"));
+    assert_eq!(
+      child(root, "patternSequence")
+        .unwrap()
+        .children()
+        .filter(Node::is_element)
+        .count(),
+      1
+    );
+
+    let mut solo = serde_json::to_value(song.snapshot()).unwrap();
+    solo["instruments"]["DirectMapped"][1]["state"] = "Solo".into();
+    let output = convert(&serde_json::from_value(solo).unwrap(), TEMPLATE).unwrap();
+    let doc = Document::parse(&output).unwrap();
+    let notes: Vec<_> = child(doc.root_element(), "patternList")
+      .unwrap()
+      .descendants()
+      .filter(|node| node.has_tag_name("note"))
+      .map(|node| (text(node, "instrument"), text(node, "note_off")))
+      .collect();
+    assert_eq!(notes, [("7", "false"), ("7", "true")]);
+  }
+
+  #[test]
+  fn export_filters_custom_notes_before_resolution_and_conflict_checks() {
+    let mut song = song();
+    song.state = AppState::new_stub(
+      "Filtered mappings".to_owned(),
+      NonZeroU8::new(90).unwrap(),
+      serde_json::from_value(serde_json::json!({
+        "CustomMapped": [
+          {"name": "First", "state": "Solo", "velocity_boundaries": [],
+           "auto_stop_note": true, "mappings": [{"target_instrument": 0, "output_start": 0}]},
+          {"name": "Second", "state": "On", "velocity_boundaries": [],
+           "auto_stop_note": true, "mappings": [{"target_instrument": 0, "output_start": 0}]},
+          {"name": "Bad mapping", "state": "Mute", "velocity_boundaries": [],
+           "auto_stop_note": false, "mappings": [{"input_max": 35, "target_instrument": 1, "output_start": 0}]},
+          {"name": "Bad target", "state": "Mute", "velocity_boundaries": [],
+           "auto_stop_note": false, "mappings": [{"target_instrument": 127, "output_start": 0}]}
+        ]
+      }))
+      .unwrap(),
+    );
+    song.patterns.head.tracks = (0..5)
+      .map(|index| Track {
+        notes: vec![note(index, 99, None)],
+      })
+      .collect();
+    let snapshot = song.snapshot();
+    let template = enable_first_template_auto_stop();
+    let output = convert(&snapshot, &template).unwrap();
+    let doc = Document::parse(&output).unwrap();
+    assert_eq!(
+      child(doc.root_element(), "patternList")
+        .unwrap()
+        .descendants()
+        .filter(|node| node.has_tag_name("note"))
+        .count(),
+      1
+    );
+
+    let mut data = serde_json::to_value(snapshot).unwrap();
+    data["instruments"]["CustomMapped"][0]["state"] = "On".into();
+    let error = format!(
+      "{:#}",
+      convert(&serde_json::from_value(data.clone()).unwrap(), &template).unwrap_err()
+    );
+    assert!(
+      error.contains("custom instrument 4 is not configured"),
+      "{error}"
+    );
+
+    data["patterns"][0]["tracks"].as_array_mut().unwrap().pop();
+    let error = format!(
+      "{:#}",
+      convert(&serde_json::from_value(data.clone()).unwrap(), &template).unwrap_err()
+    );
+    assert!(error.contains("would also stop other notes"), "{error}");
+
+    data["instruments"]["CustomMapped"][1]["state"] = "Mute".into();
+    for (index, expected) in [(2, "no mapping for pitch"), (3, "no template instrument")] {
+      data["instruments"]["CustomMapped"][index]["state"] = "On".into();
+      let error = format!(
+        "{:#}",
+        convert(&serde_json::from_value(data.clone()).unwrap(), &template).unwrap_err()
+      );
+      assert!(error.contains(expected), "{error}");
+      data["instruments"]["CustomMapped"][index]["state"] = "Mute".into();
+    }
   }
 
   #[test]

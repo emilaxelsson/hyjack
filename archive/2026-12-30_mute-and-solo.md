@@ -126,4 +126,8 @@ Implementation:
   changing scheduling, tempo effects, preview, or sounding-note tracking.
   Validated with `cargo build`, `cargo +nightly fmt`, `cargo clippy`, and
   `cargo test`.
-- Steps 4–6: remaining.
+- Step 4: complete. Hydrogen export filters inaudible notes before mapping and
+  conflict checks, preserving timing, effects, and template instruments.
+  Validated with `cargo build`, `cargo +nightly fmt`, `cargo clippy`, and
+  `cargo test`.
+- Steps 5–6: remaining.
