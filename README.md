@@ -8,6 +8,30 @@ The UI is inspired by traditional [music trackers](https://en.wikipedia.org/wiki
 
 
 
+## Installation
+
+Start by [installing Rust and Cargo](https://doc.rust-lang.org/cargo/getting-started/installation.html), if you haven't already.
+
+Then, clone the Hyjack repository and build the project:
+
+```bash
+git clone https://github.com/emilaxelsson/hyjack.git
+cd hyjack
+cargo install --path .
+```
+
+Check that the installation was successful by running:
+
+```bash
+ls $HOME/.cargo/bin/
+```
+
+The printed list should include the following binaries: `hydrogen-to-hyjack`, `hyjack`, `hyjack-to-hydrogen`.
+
+Finally, add `$HOME/.cargo/bin/` to your `PATH` environment variable.
+
+
+
 ## A front end for Hydrogen
 
 The motivation behind Hyjack is quite specific: to provide an efficient, keyboard-centric interface to the [Hydrogen drum machine](http://www.hydrogen-music.org/). I really like Hydrogen as an open-source, high-quality drum machine, but I prefer the editing experience of tracker programs.
@@ -67,7 +91,7 @@ Start Hydrogen and load the file [GMRockKit_template.h2song](./examples/GMRockKi
 Next, start Hyjack with the file [were_not_gonna_take_it.json](./examples/were_not_gonna_take_it.json):
 
 ```bash
-cargo run --bin hyjack examples/were_not_gonna_take_it.json
+hyjack examples/were_not_gonna_take_it.json
 ```
 
 You should now see a prompt that looks something like this:
@@ -92,7 +116,7 @@ After editing, you can convert the Hyjack song to a Hydrogen song. This is usefu
 The conversion makes use of a Hydrogen template song to preserve the drum kit and mixer settings. We can use the same template that we previously opened in Hydrogen for playback.
 
 ```bash
-cargo run --bin hyjack-to-hydrogen -- examples/Were_not_gonna_take_it.json \
+hyjack-to-hydrogen examples/Were_not_gonna_take_it.json \
  --template examples/GMRockKit_template.h2song --output converted.h2song
 ```
 
@@ -106,7 +130,7 @@ An easy way to start a new song with GMRockKit is to copy the template file and 
 
 ```bash
 cp ./examples/GMRockKit_template.json my_song.json
-cargo run --bin hyjack my_song.json
+hyjack my_song.json
 ```
 
 [GMRockKit_template.json](./examples/GMRockKit_template.json) is an empty song configured for Hydrogen's GMRockKit drum kit.
@@ -114,8 +138,8 @@ cargo run --bin hyjack my_song.json
 You can also generate a new empty Hyjack song from any Hydrogen song:
 
 ```bash
-cargo run --bin hydrogen-to-hyjack examples/GMRockKit_template.h2song > my_song.json
-cargo run --bin hyjack my_song.json
+hydrogen-to-hyjack examples/GMRockKit_template.h2song > my_song.json
+hyjack my_song.json
 ```
 
 This creates an empty Hyjack song file with song name, BPM and instruments from the Hydrogen song. The generated file has a single track. You may want add tracks by changing
@@ -436,7 +460,7 @@ As we saw in the [example](#example) above, Hyjack provides two utilities for co
 Usage:
 
 ```bash
-cargo run --bin hydrogen-to-hyjack <hydrogen-song> > <hyjack-song>
+hydrogen-to-hyjack <hydrogen-song> > <hyjack-song>
 ```
 
 This initializes an empty Hyjack song with the same song name, BPM and instruments as the Hydrogen song.
@@ -448,7 +472,7 @@ The main purpose of this conversion is to make the instruments match up between 
 Usage:
 
 ```bash
-cargo run --bin hyjack-to-hydrogen -- <hyjack-song> --template <hydrogen-template> --output <hydrogen-song>
+hyjack-to-hydrogen <hyjack-song> --template <hydrogen-template> --output <hydrogen-song>
 ```
 
 This converts the playable sequence to a Hydrogen song, with timing quantized to Hydrogen ticks. The flags `--template` and `--output` can be shortened to `-t` and `-o`, respectively.
