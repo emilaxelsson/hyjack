@@ -518,7 +518,7 @@ mod tests {
 
   use super::*;
   use crate::state::pattern::{
-    Effect, PatternPosition, Semitone, Slot, SongEffect, Track, TrackColumn,
+    Effect, PatternPosition, Semitone, Slot, SongEffect, Track, TrackColumn, Velocity,
   };
   use crate::ui::render::style::{
     DEFAULT_BG, INACTIVE_FOCUSED_ROW_BG, PANEL_AREA_BG, PATTERN_PREVIEW_STYLE,
@@ -758,7 +758,9 @@ mod tests {
     ] {
       assert_eq!(buffer[(0, y)].symbol(), symbol);
       assert_eq!(buffer[(0, y)].fg, PATTERN_PREVIEW_STYLE.fg.unwrap());
-      assert_eq!(buffer[(0, y)].bg, PANEL_AREA_BG);
+      assert_eq!(buffer[(8, y)].fg, PATTERN_PREVIEW_STYLE.fg.unwrap());
+      assert_eq!(buffer[(9, y)].fg, PATTERN_PREVIEW_STYLE.fg.unwrap());
+      assert_eq!(buffer[(0, y)].bg, PATTERN_PREVIEW_STYLE.bg.unwrap());
       assert!(!buffer[(0, y)].modifier.contains(Modifier::UNDERLINED));
     }
     for y in [6, 9, 12] {
@@ -773,6 +775,49 @@ mod tests {
     assert!(buffer[(4, 7)].modifier.contains(Modifier::UNDERLINED));
     assert_eq!(backend.cursor_position(), Position::new(4, 7));
     assert_eq!(scroll.offset(), Position::new(0, 0));
+  }
+
+  #[test]
+  fn velocity_colors_follow_notes_without_changing_other_styles() {
+    let mut state = selection_state();
+    fill_tracks_with_notes_and_effects(&mut state);
+    let notes = &mut state.test_patterns_mut()[0].tracks[0].notes;
+    for (row, velocity) in [0, 25, 50, 75, 99].into_iter().enumerate() {
+      if let Some(Slot::Note(note)) = &mut notes[row] {
+        note.velocity = Velocity(velocity);
+      }
+    }
+    notes[5] = Some(Slot::OnlyEffect(Effect::Song(SongEffect::SetTempo(
+      TwoDigits::new(25).unwrap(),
+    ))));
+    notes[6] = None;
+    for mode in [UIMode::EditPatternElement, UIMode::EditSequence] {
+      let mut terminal = Terminal::new(TestBackend::new(65, 16)).unwrap();
+      let mut scroll = ScrollViewState::default();
+      render_pattern(&mut terminal, &state, &mode, &mut scroll);
+      let buffer = terminal.backend().buffer();
+      let colors: Vec<_> = (0..5).map(|row| buffer[(8, row + 2)].fg).collect();
+      assert!(colors.windows(2).all(|pair| pair[0] != pair[1]));
+      for row in 0..5 {
+        assert_eq!(buffer[(8, row + 2)].fg, buffer[(9, row + 2)].fg);
+        assert_ne!(buffer[(8, row + 2)].fg, buffer[(7, row + 2)].fg);
+      }
+      assert_eq!(buffer[(8, 7)].fg, buffer[(7, 7)].fg);
+      assert_eq!(buffer[(8, 8)].fg, buffer[(7, 8)].fg);
+      let focused = &buffer[(8, 5)];
+      assert_eq!(
+        focused.bg,
+        if mode == UIMode::EditPatternElement {
+          SELECTED_FOCUSED_ROW_STYLE.bg.unwrap()
+        } else {
+          SELECTED_INACTIVE_FOCUSED_ROW_STYLE.bg.unwrap()
+        }
+      );
+      assert_eq!(
+        focused.modifier.contains(Modifier::UNDERLINED),
+        mode == UIMode::EditPatternElement
+      );
+    }
   }
 
   #[test]

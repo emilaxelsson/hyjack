@@ -1,13 +1,13 @@
 use nonempty::NonEmpty;
 use ratatui::Frame;
 use ratatui::layout::{Offset, Position, Rect, Size};
-use ratatui::style::{Modifier, Style};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::widgets::{Block, Paragraph};
 use tui_scrollview::{ScrollView, ScrollViewState, ScrollbarVisibility};
 
 use crate::state::pattern::{
   Effect, NoteEffect, Octave, Pattern, PatternElementTarget, PatternSelection, Semitone, Slot,
-  SongEffect, TrackColumn,
+  SongEffect, TrackColumn, Velocity,
 };
 use crate::ui::common::rect_from_origin;
 use crate::ui::render::style::{
@@ -17,6 +17,34 @@ use crate::ui::render::style::{
 };
 
 pub const TRACK_COLUMN_WIDTH: u16 = 15;
+
+/// Map velocity to a bright, cool-to-warm gradient for dark backgrounds.
+///
+/// RGB channels are interpolated between evenly spaced palette colors over
+/// 0..=99; velocities above that range are clamped to the warm endpoint.
+fn velocity_color(velocity: Velocity) -> Color {
+  const COLORS: [(u16, u16, u16); 5] = [
+    (160, 180, 255),
+    (100, 255, 255),
+    (120, 255, 120),
+    (255, 240, 100),
+    (255, 130, 130),
+  ];
+  // Scale across palette segments; the last segment also includes the upper endpoint.
+  let max = u16::from(Velocity::MAX);
+  let position = u16::from(velocity.0.min(Velocity::MAX)) * (COLORS.len() as u16 - 1);
+  let index = usize::from(position / max).min(COLORS.len() - 2);
+  let fraction = position - index as u16 * max;
+  let interpolate =
+    |start: u16, end: u16| ((start * (max - fraction) + end * fraction) / max) as u8;
+  let (r1, g1, b1) = COLORS[index];
+  let (r2, g2, b2) = COLORS[index + 1];
+  Color::Rgb(
+    interpolate(r1, r2),
+    interpolate(g1, g2),
+    interpolate(b1, b2),
+  )
+}
 
 fn tracker_note_text(octave: Octave, semitone: Semitone) -> String {
   const NAMES: [&str; 12] = [
@@ -187,6 +215,18 @@ fn draw_track(
       height: 1,
     };
     scroll_view.render_widget(Paragraph::new(cell_text), cell_area);
+    if let Some(note) = note.as_ref().and_then(Slot::note) {
+      // Overlay only foreground color, preserving selection and focused-row backgrounds.
+      scroll_view.render_widget(
+        Block::default().style(Style::new().fg(velocity_color(note.velocity))),
+        Rect::new(
+          current_track_area.x + track_column_offset(&TrackColumn::Velocity) as u16,
+          row_idx as u16,
+          track_column_width(&TrackColumn::Velocity),
+          1,
+        ),
+      );
+    }
     if let (Some(target), Some(slot)) = (editing_target, note.as_ref()) {
       mark_editing_target(scroll_view, track_index, row_idx, slot, target);
     }
@@ -297,6 +337,29 @@ pub fn draw_track_names(
 mod tests {
   use super::*;
   use crate::utils::TwoDigits;
+
+  #[test]
+  fn velocity_gradient_is_bright_and_smooth_from_cool_to_warm() {
+    let colors: Vec<_> = (0..=Velocity::MAX)
+      .map(|velocity| match velocity_color(Velocity(velocity)) {
+        Color::Rgb(r, g, b) => [r, g, b],
+        _ => panic!("velocity colors must use RGB"),
+      })
+      .collect();
+    assert!(colors[0][2] > colors[0][0]);
+    let warmest = colors.last().unwrap();
+    assert!(warmest[0] > warmest[2]);
+    // Keep every color bright on dark backgrounds and avoid abrupt steps.
+    for color in &colors {
+      assert!(color.iter().all(|channel| *channel >= 100));
+      assert!(color.iter().any(|channel| *channel >= 230));
+    }
+    for pair in colors.windows(2) {
+      for (a, b) in pair[0].iter().zip(pair[1]) {
+        assert!(a.abs_diff(b) <= 8);
+      }
+    }
+  }
 
   #[test]
   fn effects_render_in_the_three_character_column() {
