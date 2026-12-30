@@ -3,7 +3,7 @@ use std::num::NonZeroUsize;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Position, Rect, Size};
 use ratatui::style::{Style, Stylize};
-use ratatui::widgets::{Block, Cell, Clear, Row, Table};
+use ratatui::widgets::{Block, Cell, Clear, Paragraph, Row, Table};
 use tui_scrollview::{ScrollView, ScrollViewState, ScrollbarVisibility};
 
 use crate::state::editor_settings::{EditorSettingFocus, EditorSettings};
@@ -11,8 +11,8 @@ use crate::state::pattern::{Note, Pattern};
 use crate::state::*;
 use crate::ui::common::{UIMode, get_absolute_position, rect_from_origin};
 use crate::ui::render::style::{
-  BEHIND_FOCUSED_ROW_STYLE, BEHIND_INACTIVE_FOCUSED_ROW_STYLE, FOCUSED_ROW_BG, SUB_TITLE_BG,
-  TITLE_STYLE, default_block,
+  BEHIND_FOCUSED_ROW_STYLE, BEHIND_INACTIVE_FOCUSED_ROW_STYLE, FOCUSED_ROW_BG, ROW_NUMBER_STYLE,
+  SUB_TITLE_BG, TITLE_STYLE, default_block,
 };
 use crate::ui::render::track::{
   TRACK_COLUMN_WIDTH, TrackActivity, draw_pattern_preview, draw_track_names, draw_tracks,
@@ -23,6 +23,7 @@ use crate::ui::widgets::title_block::TitleBlock;
 /// Maximum number of preceding pattern rows shown in otherwise unused space.
 /// Set to zero to disable the preceding pattern preview.
 const MAX_PREVIOUS_PATTERN_ROWS: usize = 4;
+const ROW_NUMBER_WIDTH: u16 = 3;
 
 struct NoteInfo {
   note: Option<Note>,
@@ -138,6 +139,38 @@ fn pattern_previews(
 fn draw_preview_separator(frame: &mut Frame, area: Rect) {
   frame.render_widget(Clear, area);
   frame.render_widget(default_block(), area);
+}
+
+/// Number only visible current-pattern rows, excluding previews and scrollbars.
+///
+/// `first_row` is the vertical scroll offset; `current_notes_area` accounts for
+/// any preceding preview, while `viewport_height` excludes the scrollbar.
+fn draw_row_numbers(
+  frame: &mut Frame,
+  gutter: Rect,
+  current_notes_area: Rect,
+  viewport_height: u16,
+  content_height: u16,
+  first_row: u16,
+) {
+  let area = Rect::new(
+    gutter.x,
+    current_notes_area.y,
+    gutter.width,
+    viewport_height.min(content_height.saturating_sub(first_row)),
+  );
+  for y in 0..area.height {
+    let number = usize::from(first_row) + usize::from(y) + 1;
+    let label = if number <= 99 {
+      format!("{number:>2} ")
+    } else {
+      " — ".to_owned()
+    };
+    frame.render_widget(
+      Paragraph::new(label).style(ROW_NUMBER_STYLE),
+      Rect::new(area.x, area.y + y, area.width, 1),
+    );
+  }
 }
 
 fn draw_pattern_previews(
@@ -391,12 +424,17 @@ pub fn draw_pattern_panel(
     .title_style(TITLE_STYLE);
   let inner_area = panel_block.inner(pattern_area);
 
+  let [row_numbers_area, tracks_area] = Layout::default()
+    .direction(Direction::Horizontal)
+    .constraints([Constraint::Length(ROW_NUMBER_WIDTH), Constraint::Min(0)])
+    .areas(inner_area);
   let [track_names_area, notes_area] = Layout::default()
     .direction(Direction::Vertical)
     .constraints([Constraint::Length(1), Constraint::Min(0)])
-    .areas(inner_area);
+    .areas(tracks_area);
 
   frame.render_widget(panel_block, pattern_area);
+  frame.render_widget(default_block(), row_numbers_area);
 
   let num_tracks = state.track_titles().len();
   let content_width = track_start_offset(num_tracks).saturating_sub(1) as u16;
@@ -453,6 +491,14 @@ pub fn draw_pattern_panel(
   frame.render_stateful_widget(scroll_view, current_notes_area, pattern_scroll_state);
 
   let scroll_offset = pattern_scroll_state.offset();
+  draw_row_numbers(
+    frame,
+    row_numbers_area,
+    current_notes_area,
+    viewport_size.height,
+    content_height,
+    scroll_offset.y,
+  );
   draw_pattern_previews(
     frame,
     previews,
@@ -578,6 +624,14 @@ mod tests {
     );
   }
 
+  fn assert_number_gutter(buffer: &Buffer, y: u16, symbols: [&str; 3]) {
+    for (x, symbol) in symbols.into_iter().enumerate() {
+      let x = x as u16;
+      assert_eq!(buffer[(x, y)].symbol(), symbol, "at ({x}, {y})");
+      assert_background(buffer, x, y, DEFAULT_BG);
+    }
+  }
+
   fn preview_state() -> AppState {
     let mut state = crate::state::test_state();
     let template = state.get_current_pattern().clone();
@@ -616,6 +670,43 @@ mod tests {
     sequence.focus_index = 1;
     sequence.end_of_song = 3;
     state
+  }
+
+  #[test]
+  fn row_numbers_follow_vertical_and_horizontal_scrolling() {
+    let mut state = selection_state();
+    state.test_patterns_mut()[0].num_rows = NonZero::new(105).unwrap();
+    state.focus.row_index = 98;
+    let mut terminal = Terminal::new(TestBackend::new(38, 10)).unwrap();
+    let mut scroll = ScrollViewState::with_offset(Position::new(16, 97));
+    render_pattern(&mut terminal, &state, &UIMode::EditPattern, &mut scroll);
+
+    let buffer = terminal.backend().buffer();
+    assert_eq!(scroll.offset(), Position::new(16, 97));
+    // The viewport starts at row 98 and crosses the two-digit limit.
+    for (y, left, right) in [(2, "9", "8"), (3, "9", "9"), (4, " ", "—"), (5, " ", "—")] {
+      assert_number_gutter(buffer, y, [left, right, " "]);
+      for x in 0..3 {
+        assert_eq!(buffer[(x, y)].fg, ROW_NUMBER_STYLE.fg.unwrap());
+      }
+    }
+  }
+
+  #[test]
+  fn row_numbers_are_hidden_in_pattern_previews() {
+    let state = preview_state();
+    let mut terminal = Terminal::new(TestBackend::new(43, 17)).unwrap();
+    let mut scroll = ScrollViewState::default();
+    render_pattern(&mut terminal, &state, &UIMode::EditPattern, &mut scroll);
+
+    let buffer = terminal.backend().buffer();
+    // Previous and succeeding previews, including their separators, leave the gutter empty.
+    for y in [2, 3, 4, 5, 6, 9, 10, 11, 12, 13, 14] {
+      assert_number_gutter(buffer, y, [" ", " ", " "]);
+    }
+    for (y, number) in [(7, "1"), (8, "2")] {
+      assert_number_gutter(buffer, y, [" ", number, " "]);
+    }
   }
 
   #[test]
@@ -715,18 +806,18 @@ mod tests {
   #[test]
   fn limited_viewport_renders_next_pattern_before_previous() {
     let state = preview_state();
-    let mut terminal = Terminal::new(TestBackend::new(40, 9)).unwrap();
+    let mut terminal = Terminal::new(TestBackend::new(43, 9)).unwrap();
     let mut scroll = ScrollViewState::default();
     render_pattern(&mut terminal, &state, &UIMode::EditPattern, &mut scroll);
 
     let backend = terminal.backend();
     let buffer = backend.buffer();
-    assert_eq!(buffer[(0, 2)].symbol(), "F");
-    assert_eq!(buffer[(0, 4)].symbol(), " ");
-    assert_eq!(buffer[(0, 5)].symbol(), "G");
-    assert_eq!(buffer[(0, 6)].symbol(), "G");
-    assert_eq!(buffer[(0, 5)].fg, PATTERN_PREVIEW_STYLE.fg.unwrap());
-    assert_eq!(backend.cursor_position(), Position::new(4, 2));
+    assert_eq!(buffer[(3, 2)].symbol(), "F");
+    assert_eq!(buffer[(3, 4)].symbol(), " ");
+    assert_eq!(buffer[(3, 5)].symbol(), "G");
+    assert_eq!(buffer[(3, 6)].symbol(), "G");
+    assert_eq!(buffer[(3, 5)].fg, PATTERN_PREVIEW_STYLE.fg.unwrap());
+    assert_eq!(backend.cursor_position(), Position::new(7, 2));
   }
 
   #[test]
@@ -736,7 +827,7 @@ mod tests {
       row_index: 1,
       track_index: 0,
     });
-    let mut terminal = Terminal::new(TestBackend::new(40, 17)).unwrap();
+    let mut terminal = Terminal::new(TestBackend::new(43, 17)).unwrap();
     let mut scroll = ScrollViewState::default();
     render_pattern(
       &mut terminal,
@@ -756,24 +847,24 @@ mod tests {
       (13, "A"),
       (14, "A"),
     ] {
-      assert_eq!(buffer[(0, y)].symbol(), symbol);
-      assert_eq!(buffer[(0, y)].fg, PATTERN_PREVIEW_STYLE.fg.unwrap());
-      assert_eq!(buffer[(8, y)].fg, PATTERN_PREVIEW_STYLE.fg.unwrap());
-      assert_eq!(buffer[(9, y)].fg, PATTERN_PREVIEW_STYLE.fg.unwrap());
-      assert_eq!(buffer[(0, y)].bg, PATTERN_PREVIEW_STYLE.bg.unwrap());
-      assert!(!buffer[(0, y)].modifier.contains(Modifier::UNDERLINED));
+      assert_eq!(buffer[(3, y)].symbol(), symbol);
+      assert_eq!(buffer[(3, y)].fg, PATTERN_PREVIEW_STYLE.fg.unwrap());
+      assert_eq!(buffer[(11, y)].fg, PATTERN_PREVIEW_STYLE.fg.unwrap());
+      assert_eq!(buffer[(12, y)].fg, PATTERN_PREVIEW_STYLE.fg.unwrap());
+      assert_eq!(buffer[(3, y)].bg, PATTERN_PREVIEW_STYLE.bg.unwrap());
+      assert!(!buffer[(3, y)].modifier.contains(Modifier::UNDERLINED));
     }
     for y in [6, 9, 12] {
-      for x in 0..40 {
+      for x in 0..43 {
         assert_eq!(buffer[(x, y)].symbol(), " ");
         assert_background(buffer, x, y, DEFAULT_BG);
       }
     }
-    assert_eq!(buffer[(1, 2)].symbol(), "#");
-    assert_eq!(buffer[(0, 7)].symbol(), "F");
-    assert_eq!(buffer[(0, 7)].bg, SELECTED_FOCUSED_ROW_STYLE.bg.unwrap());
-    assert!(buffer[(4, 7)].modifier.contains(Modifier::UNDERLINED));
-    assert_eq!(backend.cursor_position(), Position::new(4, 7));
+    assert_eq!(buffer[(4, 2)].symbol(), "#");
+    assert_eq!(buffer[(3, 7)].symbol(), "F");
+    assert_eq!(buffer[(3, 7)].bg, SELECTED_FOCUSED_ROW_STYLE.bg.unwrap());
+    assert!(buffer[(7, 7)].modifier.contains(Modifier::UNDERLINED));
+    assert_eq!(backend.cursor_position(), Position::new(7, 7));
     assert_eq!(scroll.offset(), Position::new(0, 0));
   }
 
@@ -792,19 +883,19 @@ mod tests {
     ))));
     notes[6] = None;
     for mode in [UIMode::EditPatternElement, UIMode::EditSequence] {
-      let mut terminal = Terminal::new(TestBackend::new(65, 16)).unwrap();
+      let mut terminal = Terminal::new(TestBackend::new(68, 16)).unwrap();
       let mut scroll = ScrollViewState::default();
       render_pattern(&mut terminal, &state, &mode, &mut scroll);
       let buffer = terminal.backend().buffer();
-      let colors: Vec<_> = (0..5).map(|row| buffer[(8, row + 2)].fg).collect();
+      let colors: Vec<_> = (0..5).map(|row| buffer[(11, row + 2)].fg).collect();
       assert!(colors.windows(2).all(|pair| pair[0] != pair[1]));
       for row in 0..5 {
-        assert_eq!(buffer[(8, row + 2)].fg, buffer[(9, row + 2)].fg);
-        assert_ne!(buffer[(8, row + 2)].fg, buffer[(7, row + 2)].fg);
+        assert_eq!(buffer[(11, row + 2)].fg, buffer[(12, row + 2)].fg);
+        assert_ne!(buffer[(11, row + 2)].fg, buffer[(10, row + 2)].fg);
       }
-      assert_eq!(buffer[(8, 7)].fg, buffer[(7, 7)].fg);
-      assert_eq!(buffer[(8, 8)].fg, buffer[(7, 8)].fg);
-      let focused = &buffer[(8, 5)];
+      assert_eq!(buffer[(11, 7)].fg, buffer[(10, 7)].fg);
+      assert_eq!(buffer[(11, 8)].fg, buffer[(10, 8)].fg);
+      let focused = &buffer[(11, 5)];
       assert_eq!(
         focused.bg,
         if mode == UIMode::EditPatternElement {
@@ -823,18 +914,18 @@ mod tests {
   #[test]
   fn previews_follow_horizontal_scroll_without_covering_scrollbar() {
     let state = preview_state();
-    let mut terminal = Terminal::new(TestBackend::new(20, 15)).unwrap();
+    let mut terminal = Terminal::new(TestBackend::new(23, 15)).unwrap();
     let mut scroll = ScrollViewState::with_offset(Position::new(16, 0));
     render_pattern(&mut terminal, &state, &UIMode::EditPattern, &mut scroll);
     let buffer = terminal.backend().buffer();
     assert_eq!(scroll.offset().x, 11);
-    assert_eq!(buffer[(5, 2)].symbol(), "C");
-    assert_eq!(buffer[(5, 2)].fg, PATTERN_PREVIEW_STYLE.fg.unwrap());
-    assert_eq!(buffer[(5, 6)].symbol(), " ");
-    assert_eq!(buffer[(5, 7)].symbol(), "F");
-    assert_eq!(buffer[(5, 9)].symbol(), " ");
-    assert_eq!(buffer[(5, 10)].symbol(), "G");
-    assert_ne!(buffer[(5, 12)].fg, PATTERN_PREVIEW_STYLE.fg.unwrap());
+    assert_eq!(buffer[(8, 2)].symbol(), "C");
+    assert_eq!(buffer[(8, 2)].fg, PATTERN_PREVIEW_STYLE.fg.unwrap());
+    assert_eq!(buffer[(8, 6)].symbol(), " ");
+    assert_eq!(buffer[(8, 7)].symbol(), "F");
+    assert_eq!(buffer[(8, 9)].symbol(), " ");
+    assert_eq!(buffer[(8, 10)].symbol(), "G");
+    assert_ne!(buffer[(8, 12)].fg, PATTERN_PREVIEW_STYLE.fg.unwrap());
   }
 
   #[test]
@@ -842,42 +933,42 @@ mod tests {
     let mut state = preview_state();
     state.test_patterns_mut()[2].num_rows = NonZero::new(12).unwrap();
     state.focus.row_index = 4;
-    let mut terminal = Terminal::new(TestBackend::new(40, 10)).unwrap();
+    let mut terminal = Terminal::new(TestBackend::new(43, 10)).unwrap();
     let mut scroll = ScrollViewState::with_offset(Position::new(0, 3));
     render_pattern(&mut terminal, &state, &UIMode::EditPattern, &mut scroll);
 
     let backend = terminal.backend();
     assert_eq!(scroll.offset().y, 3);
-    assert_eq!(backend.cursor_position(), Position::new(4, 3));
-    assert_eq!(backend.buffer()[(0, 2)].bg, PANEL_AREA_BG);
+    assert_eq!(backend.cursor_position(), Position::new(7, 3));
+    assert_eq!(backend.buffer()[(3, 2)].bg, PANEL_AREA_BG);
     assert_ne!(
-      backend.buffer()[(0, 2)].fg,
+      backend.buffer()[(3, 2)].fg,
       PATTERN_PREVIEW_STYLE.fg.unwrap()
     );
-    assert_eq!(backend.buffer()[(0, 3)].bg, FOCUSED_ROW_BG);
+    assert_eq!(backend.buffer()[(3, 3)].bg, FOCUSED_ROW_BG);
   }
 
   #[test]
   fn selection_highlights_whole_tracks_and_inclusive_rows() {
     let state = selection_state();
-    let mut terminal = Terminal::new(TestBackend::new(65, 12)).unwrap();
+    let mut terminal = Terminal::new(TestBackend::new(68, 12)).unwrap();
     let mut scroll = ScrollViewState::default();
     render_pattern(&mut terminal, &state, &UIMode::EditPattern, &mut scroll);
 
     let buffer = terminal.backend().buffer();
     // The title and track names occupy two rows; tracks are 15 cells plus a spacer.
     for x in [0, 3, 4, 8, 12, 14, 16, 20, 24, 28, 30] {
-      assert_background(buffer, x, 3, PATTERN_SELECTION_STYLE.bg.unwrap());
+      assert_background(buffer, x + 3, 3, PATTERN_SELECTION_STYLE.bg.unwrap());
     }
-    assert_eq!(buffer[(0, 2)].symbol(), "C");
-    assert_background(buffer, 0, 2, PATTERN_SELECTION_STYLE.bg.unwrap());
-    assert_eq!(buffer[(32, 3)].bg, PANEL_AREA_BG);
-    assert_eq!(buffer[(0, 6)].bg, PANEL_AREA_BG);
-    assert_ne!(buffer[(15, 3)].bg, PATTERN_SELECTION_STYLE.bg.unwrap());
-    assert!(!buffer[(32, 3)].modifier.contains(Modifier::UNDERLINED));
-    assert!(!buffer[(15, 3)].modifier.contains(Modifier::UNDERLINED));
-    assert!(!buffer[(0, 6)].modifier.contains(Modifier::UNDERLINED));
-    assert!(!buffer[(0, 1)].modifier.contains(Modifier::UNDERLINED));
+    assert_eq!(buffer[(3, 2)].symbol(), "C");
+    assert_background(buffer, 3, 2, PATTERN_SELECTION_STYLE.bg.unwrap());
+    assert_eq!(buffer[(35, 3)].bg, PANEL_AREA_BG);
+    assert_eq!(buffer[(3, 6)].bg, PANEL_AREA_BG);
+    assert_ne!(buffer[(18, 3)].bg, PATTERN_SELECTION_STYLE.bg.unwrap());
+    assert!(!buffer[(35, 3)].modifier.contains(Modifier::UNDERLINED));
+    assert!(!buffer[(18, 3)].modifier.contains(Modifier::UNDERLINED));
+    assert!(!buffer[(3, 6)].modifier.contains(Modifier::UNDERLINED));
+    assert!(!buffer[(3, 1)].modifier.contains(Modifier::UNDERLINED));
   }
 
   #[test]
@@ -901,20 +992,20 @@ mod tests {
         SELECTED_INACTIVE_FOCUSED_ROW_STYLE.bg.unwrap(),
       ),
     ] {
-      let mut terminal = Terminal::new(TestBackend::new(65, 12)).unwrap();
+      let mut terminal = Terminal::new(TestBackend::new(68, 12)).unwrap();
       let mut scroll = ScrollViewState::default();
       render_pattern(&mut terminal, &state, &mode, &mut scroll);
       let backend = terminal.backend();
       let buffer = backend.buffer();
       for x in [0, 3, 4, 8, 12, 14, 16, 20, 24, 28, 30] {
-        assert_eq!(buffer[(x, 5)].bg, selected_focus_bg);
+        assert_eq!(buffer[(x + 3, 5)].bg, selected_focus_bg);
         assert_eq!(
-          buffer[(x, 5)].modifier.contains(Modifier::UNDERLINED),
+          buffer[(x + 3, 5)].modifier.contains(Modifier::UNDERLINED),
           mode == UIMode::EditPatternElement && (x == 8 || x == 24)
         );
       }
       assert_eq!(
-        buffer[(32, 5)].bg,
+        buffer[(35, 5)].bg,
         if active {
           FOCUSED_ROW_BG
         } else {
@@ -923,7 +1014,7 @@ mod tests {
       );
       assert_eq!(backend.cursor_visible(), active);
       if active {
-        assert_eq!(backend.cursor_position(), Position::new(24, 5));
+        assert_eq!(backend.cursor_position(), Position::new(27, 5));
       }
     }
   }
@@ -931,19 +1022,19 @@ mod tests {
   #[test]
   fn clearing_selection_restores_unselected_background() {
     let mut state = selection_state();
-    let mut terminal = Terminal::new(TestBackend::new(65, 12)).unwrap();
+    let mut terminal = Terminal::new(TestBackend::new(68, 12)).unwrap();
     let mut scroll = ScrollViewState::default();
     render_pattern(&mut terminal, &state, &UIMode::EditPattern, &mut scroll);
     assert_background(
       terminal.backend().buffer(),
-      0,
+      3,
       3,
       PATTERN_SELECTION_STYLE.bg.unwrap(),
     );
     state.clear_pattern_selection();
     render_pattern(&mut terminal, &state, &UIMode::EditPattern, &mut scroll);
-    assert_background(terminal.backend().buffer(), 0, 3, PANEL_AREA_BG);
-    assert_background(terminal.backend().buffer(), 0, 5, FOCUSED_ROW_BG);
+    assert_background(terminal.backend().buffer(), 3, 3, PANEL_AREA_BG);
+    assert_background(terminal.backend().buffer(), 3, 5, FOCUSED_ROW_BG);
   }
 
   #[test]
@@ -957,7 +1048,7 @@ mod tests {
       track_index: 1,
     });
 
-    let mut terminal = Terminal::new(TestBackend::new(35, 10)).unwrap();
+    let mut terminal = Terminal::new(TestBackend::new(38, 10)).unwrap();
     let mut scroll = ScrollViewState::with_offset(Position::new(16, 2));
     render_pattern(&mut terminal, &state, &UIMode::EditPattern, &mut scroll);
 
@@ -965,14 +1056,14 @@ mod tests {
     let backend = terminal.backend();
     let buffer = backend.buffer();
     for x in [0, 14, 16, 30] {
-      assert_background(buffer, x, 5, PATTERN_SELECTION_STYLE.bg.unwrap());
-      assert_background(buffer, x, 4, SELECTED_FOCUSED_ROW_STYLE.bg.unwrap());
-      assert_background(buffer, x, 6, PATTERN_SELECTION_STYLE.bg.unwrap());
-      assert!(!buffer[(x, 3)].modifier.contains(Modifier::UNDERLINED));
+      assert_background(buffer, x + 3, 5, PATTERN_SELECTION_STYLE.bg.unwrap());
+      assert_background(buffer, x + 3, 4, SELECTED_FOCUSED_ROW_STYLE.bg.unwrap());
+      assert_background(buffer, x + 3, 6, PATTERN_SELECTION_STYLE.bg.unwrap());
+      assert!(!buffer[(x + 3, 3)].modifier.contains(Modifier::UNDERLINED));
     }
-    assert!(!buffer[(15, 5)].modifier.contains(Modifier::UNDERLINED));
+    assert!(!buffer[(18, 5)].modifier.contains(Modifier::UNDERLINED));
     assert!(backend.cursor_visible());
-    assert_eq!(backend.cursor_position(), Position::new(28, 4));
+    assert_eq!(backend.cursor_position(), Position::new(31, 4));
   }
 
   #[test]
@@ -986,7 +1077,7 @@ mod tests {
       let mut state = selection_state();
       fill_tracks_with_notes_and_effects(&mut state);
       state.focus.track_column = column;
-      let mut terminal = Terminal::new(TestBackend::new(65, 12)).unwrap();
+      let mut terminal = Terminal::new(TestBackend::new(68, 12)).unwrap();
       let mut scroll = ScrollViewState::default();
       render_pattern(
         &mut terminal,
@@ -1001,15 +1092,18 @@ mod tests {
         for x in 0..31 {
           let within_column = x % 16 >= offset && x % 16 < offset + width && x != 15;
           assert_eq!(
-            buffer[(x, y)].modifier.contains(Modifier::UNDERLINED),
+            buffer[(x + 3, y)].modifier.contains(Modifier::UNDERLINED),
             within_column,
             "{column:?} at ({x}, {y})"
           );
         }
       }
-      assert_eq!(buffer[(offset, 3)].bg, PATTERN_SELECTION_STYLE.bg.unwrap());
+      assert_eq!(
+        buffer[(offset + 3, 3)].bg,
+        PATTERN_SELECTION_STYLE.bg.unwrap()
+      );
       assert!(backend.cursor_visible());
-      assert_eq!(backend.cursor_position(), Position::new(16 + offset, 5));
+      assert_eq!(backend.cursor_position(), Position::new(19 + offset, 5));
     }
   }
 
@@ -1024,7 +1118,7 @@ mod tests {
       row_index: 6,
       track_index: 1,
     });
-    let mut terminal = Terminal::new(TestBackend::new(35, 10)).unwrap();
+    let mut terminal = Terminal::new(TestBackend::new(38, 10)).unwrap();
     let mut scroll = ScrollViewState::with_offset(Position::new(16, 2));
     render_pattern(
       &mut terminal,
@@ -1036,13 +1130,13 @@ mod tests {
     let buffer = backend.buffer();
     for y in 4..=6 {
       for x in [12, 13, 14, 28, 29, 30] {
-        assert!(buffer[(x, y)].modifier.contains(Modifier::UNDERLINED));
+        assert!(buffer[(x + 3, y)].modifier.contains(Modifier::UNDERLINED));
       }
-      assert!(!buffer[(11, y)].modifier.contains(Modifier::UNDERLINED));
+      assert!(!buffer[(14, y)].modifier.contains(Modifier::UNDERLINED));
     }
-    assert!(!buffer[(12, 3)].modifier.contains(Modifier::UNDERLINED));
-    assert_eq!(buffer[(12, 5)].bg, PATTERN_SELECTION_STYLE.bg.unwrap());
-    assert_eq!(backend.cursor_position(), Position::new(28, 4));
+    assert!(!buffer[(15, 3)].modifier.contains(Modifier::UNDERLINED));
+    assert_eq!(buffer[(15, 5)].bg, PATTERN_SELECTION_STYLE.bg.unwrap());
+    assert_eq!(backend.cursor_position(), Position::new(31, 4));
   }
 
   #[test]
@@ -1050,7 +1144,7 @@ mod tests {
     let mut state = selection_state();
     fill_tracks_with_notes_and_effects(&mut state);
     state.clear_pattern_selection();
-    let mut terminal = Terminal::new(TestBackend::new(65, 12)).unwrap();
+    let mut terminal = Terminal::new(TestBackend::new(68, 12)).unwrap();
     let mut scroll = ScrollViewState::default();
     render_pattern(
       &mut terminal,
@@ -1059,9 +1153,9 @@ mod tests {
       &mut scroll,
     );
     let buffer = terminal.backend().buffer();
-    assert!(buffer[(24, 5)].modifier.contains(Modifier::UNDERLINED));
-    assert!(!buffer[(24, 4)].modifier.contains(Modifier::UNDERLINED));
-    assert_eq!(buffer[(24, 5)].bg, FOCUSED_ROW_BG);
+    assert!(buffer[(27, 5)].modifier.contains(Modifier::UNDERLINED));
+    assert!(!buffer[(27, 4)].modifier.contains(Modifier::UNDERLINED));
+    assert_eq!(buffer[(27, 5)].bg, FOCUSED_ROW_BG);
 
     state.set_pattern_selection(PatternPosition {
       row_index: 0,
@@ -1083,11 +1177,11 @@ mod tests {
     assert!(!backend.cursor_visible());
     assert_background(
       backend.buffer(),
-      24,
+      27,
       5,
       SELECTED_INACTIVE_FOCUSED_ROW_STYLE.bg.unwrap(),
     );
-    assert_background(backend.buffer(), 8, 3, PATTERN_SELECTION_STYLE.bg.unwrap());
+    assert_background(backend.buffer(), 11, 3, PATTERN_SELECTION_STYLE.bg.unwrap());
   }
 
   #[test]
@@ -1144,7 +1238,7 @@ mod tests {
       ),
     ] {
       state.focus.track_column = column;
-      let mut terminal = Terminal::new(TestBackend::new(65, 12)).unwrap();
+      let mut terminal = Terminal::new(TestBackend::new(68, 12)).unwrap();
       let mut scroll = ScrollViewState::default();
       render_pattern(
         &mut terminal,
@@ -1157,7 +1251,7 @@ mod tests {
         for (row, &underlined) in rows.iter().enumerate() {
           for x in offset..offset + width {
             assert_eq!(
-              buffer[(track as u16 * 16 + x, row as u16 + 2)]
+              buffer[(track as u16 * 16 + x + 3, row as u16 + 2)]
                 .modifier
                 .contains(Modifier::UNDERLINED),
               underlined,
@@ -1173,7 +1267,7 @@ mod tests {
   fn empty_focused_slot_is_not_underlined_and_keeps_cursor() {
     let mut state = selection_state();
     state.clear_pattern_selection();
-    let mut terminal = Terminal::new(TestBackend::new(65, 12)).unwrap();
+    let mut terminal = Terminal::new(TestBackend::new(68, 12)).unwrap();
     let mut scroll = ScrollViewState::default();
     render_pattern(
       &mut terminal,
@@ -1183,11 +1277,11 @@ mod tests {
     );
     let backend = terminal.backend();
     assert!(
-      !backend.buffer()[(24, 5)]
+      !backend.buffer()[(27, 5)]
         .modifier
         .contains(Modifier::UNDERLINED)
     );
     assert!(backend.cursor_visible());
-    assert_eq!(backend.cursor_position(), Position::new(24, 5));
+    assert_eq!(backend.cursor_position(), Position::new(27, 5));
   }
 }
