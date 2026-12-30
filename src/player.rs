@@ -395,7 +395,9 @@ impl Playback {
         let event_index = scheduled.event_index;
         let next_cycle = scheduled.cycle + 1;
         let repeats = self.timeline.in_loop(event.sequence_index);
-        output.play_note(song.instruments(), note, midi, false)?;
+        if song.instruments().is_audible(note.instrument) {
+          output.play_note(song.instruments(), note, midi, false)?;
+        }
         self.pending_notes.pop();
         if repeats {
           self
@@ -713,7 +715,8 @@ fn advance_position(
 #[cfg(test)]
 mod tests {
   use super::*;
-  use crate::state::instruments::InstrumentIndex;
+  use crate::state::edit::{Command, InstrumentStateEdit};
+  use crate::state::instruments::{InstrumentIndex, InstrumentState};
   use crate::state::minimal_song;
   use crate::state::pattern::{Note, Octave, Semitone, Track, Velocity};
   use crate::utils::TwoDigits;
@@ -749,6 +752,15 @@ mod tests {
       .take_mapping_warning()
       .expect("expected mapping warning");
     assert!(warning.contains(message), "unexpected warning: {warning}");
+  }
+
+  fn set_instrument_state(state: &mut AppState, index: u8, value: InstrumentState) {
+    state
+      .execute(Command::EditInstrumentState {
+        index: InstrumentIndex(index),
+        edit: InstrumentStateEdit::Set(value),
+      })
+      .unwrap();
   }
 
   fn delay_effect(value: i8) -> Effect {
@@ -1990,6 +2002,195 @@ mod tests {
     json["CustomMapped"][0]["auto_stop_note"] = true.into();
     json["CustomMapped"][1]["auto_stop_note"] = true.into();
     serde_json::from_value(json).unwrap()
+  }
+
+  #[test]
+  fn playback_checks_live_solos_for_delayed_looped_and_sought_notes() {
+    let mut state = minimal_song();
+    *state.test_instruments_mut() = custom_instruments();
+    state.test_patterns_mut()[0].tracks = vec![
+      Track {
+        notes: vec![Some(pitched_note(1, 0, None))],
+      },
+      Track {
+        notes: vec![Some(pitched_note(0, 1, Some(40)))],
+      },
+    ];
+    set_instrument_state(&mut state, 0, InstrumentState::Solo);
+    let now = Instant::now();
+    let mut midi = RecordingMidiSink(Vec::new());
+    let mut player = Player::default();
+    player.start(&state, &mut midi, now).unwrap();
+    assert_eq!(
+      midi.0,
+      vec![vec![MIDI_PROGRAM_CHANGE, 7], vec![MIDI_NOTE_ON, 72, 64]]
+    );
+
+    set_instrument_state(&mut state, 0, InstrumentState::On);
+    set_instrument_state(&mut state, 1, InstrumentState::Solo);
+    player
+      .tick(&state, &mut midi, now + Duration::from_millis(125))
+      .unwrap();
+    assert_eq!(midi.0.last(), Some(&vec![MIDI_NOTE_ON, 80, 64]));
+    assert_eq!(midi.0.len(), 3);
+
+    set_instrument_state(&mut state, 1, InstrumentState::On);
+    set_instrument_state(&mut state, 0, InstrumentState::Solo);
+    player
+      .tick(&state, &mut midi, now + Duration::from_millis(250))
+      .unwrap();
+    assert_eq!(midi.0.last(), Some(&vec![MIDI_NOTE_ON, 72, 64]));
+    assert_eq!(midi.0.len(), 4);
+
+    set_instrument_state(&mut state, 0, InstrumentState::Mute);
+    player
+      .restart(&state, &mut midi, now + Duration::from_millis(260))
+      .unwrap();
+    assert_eq!(midi.0.len(), 4);
+    player
+      .tick(&state, &mut midi, now + Duration::from_millis(310))
+      .unwrap();
+    assert_eq!(midi.0.last(), Some(&vec![MIDI_NOTE_ON, 80, 64]));
+    assert_eq!(midi.0.len(), 5);
+  }
+
+  #[test]
+  fn muted_note_off_preserves_auto_stop_and_preview_remains_audible() {
+    let mut state = minimal_song();
+    *state.test_instruments_mut() = auto_stop_instruments();
+    state.test_patterns_mut()[0].num_rows = std::num::NonZero::new(2).unwrap();
+    let mut stop = test_note(None);
+    stop.velocity = Velocity(0);
+    state.test_patterns_mut()[0].tracks = vec![Track {
+      notes: vec![Some(pitched_note(0, 0, None)), Some(Slot::Note(stop))],
+    }];
+    let now = Instant::now();
+    let mut midi = RecordingMidiSink(Vec::new());
+    let mut player = Player::default();
+    player.start(&state, &mut midi, now).unwrap();
+    set_instrument_state(&mut state, 0, InstrumentState::Mute);
+    player
+      .tick(&state, &mut midi, now + Duration::from_millis(125))
+      .unwrap();
+    assert_eq!(midi.0.len(), 2);
+
+    set_instrument_state(&mut state, 0, InstrumentState::On);
+    player
+      .tick(&state, &mut midi, now + Duration::from_millis(250))
+      .unwrap();
+    assert_eq!(
+      &midi.0[2..],
+      &[vec![MIDI_NOTE_OFF, 60, 0], vec![MIDI_NOTE_ON, 60, 64]]
+    );
+    set_instrument_state(&mut state, 0, InstrumentState::Mute);
+    player
+      .emit_note_on(state.instruments(), &test_note(None), &mut midi)
+      .unwrap();
+    assert_eq!(
+      &midi.0[4..],
+      &[
+        vec![MIDI_NOTE_OFF, 60, 0],
+        vec![MIDI_PROGRAM_CHANGE, 5],
+        vec![MIDI_NOTE_ON, 60, 64],
+      ]
+    );
+  }
+
+  #[test]
+  fn inaudible_notes_skip_mapping_but_keep_tempo_and_audible_errors() {
+    let mut state = minimal_song();
+    *state.test_instruments_mut() = custom_instruments();
+    let mut note = test_note(Some(Effect::Song(SongEffect::SetTempo(
+      TwoDigits::new(50).unwrap(),
+    ))));
+    note.semitone = Semitone(2);
+    state.test_patterns_mut()[0].tracks = vec![Track {
+      notes: vec![Some(Slot::Note(note))],
+    }];
+    set_instrument_state(&mut state, 0, InstrumentState::Mute);
+    let now = Instant::now();
+    let mut midi = RecordingMidiSink(Vec::new());
+    let mut player = Player::default();
+    player.start(&state, &mut midi, now).unwrap();
+    assert!(midi.0.is_empty());
+    assert!(player.take_mapping_warning().is_none());
+    assert_eq!(
+      player.next_deadline(),
+      Some(now + Duration::from_millis(100))
+    );
+
+    set_instrument_state(&mut state, 0, InstrumentState::On);
+    player
+      .tick(&state, &mut midi, now + Duration::from_millis(100))
+      .unwrap();
+    assert_mapping_warning(&mut player, "no mapping for pitch 38");
+  }
+
+  #[test]
+  fn live_mute_suppresses_advanced_notes_without_losing_their_next_loop() {
+    let mut state = minimal_song();
+    *state.test_instruments_mut() = custom_instruments();
+    state.test_patterns_mut()[0].num_rows = std::num::NonZero::new(2).unwrap();
+    state.test_patterns_mut()[0].tracks = vec![Track {
+      notes: vec![None, Some(pitched_note(0, 0, Some(-90)))],
+    }];
+    let now = Instant::now();
+    let mut midi = RecordingMidiSink(Vec::new());
+    let mut player = Player::default();
+    player.start(&state, &mut midi, now).unwrap();
+    set_instrument_state(&mut state, 0, InstrumentState::Mute);
+    player
+      .tick(&state, &mut midi, now + Duration::from_micros(12_500))
+      .unwrap();
+    assert!(midi.0.is_empty());
+    set_instrument_state(&mut state, 0, InstrumentState::On);
+    player
+      .tick(&state, &mut midi, now + Duration::from_micros(262_500))
+      .unwrap();
+    assert_eq!(
+      midi.0,
+      vec![vec![MIDI_PROGRAM_CHANGE, 5], vec![MIDI_NOTE_ON, 60, 64]]
+    );
+  }
+
+  #[test]
+  fn solo_suppresses_unconfigured_notes_and_audible_midi_errors_propagate() {
+    struct FailingMidiSink;
+    impl MidiSink for FailingMidiSink {
+      fn send(&mut self, _: &[u8]) -> Result<()> {
+        bail!("MIDI failure")
+      }
+    }
+
+    let mut state = minimal_song();
+    *state.test_instruments_mut() = custom_instruments();
+    state.test_patterns_mut()[0].tracks = vec![Track {
+      notes: vec![Some(pitched_note(0, 2, None))],
+    }];
+    set_instrument_state(&mut state, 0, InstrumentState::Solo);
+    let now = Instant::now();
+    let mut player = Player::default();
+    player.start(&state, &mut FailingMidiSink, now).unwrap();
+    assert!(player.take_mapping_warning().is_none());
+    set_instrument_state(&mut state, 0, InstrumentState::On);
+    player
+      .tick(
+        &state,
+        &mut FailingMidiSink,
+        now + Duration::from_millis(125),
+      )
+      .unwrap();
+    assert_mapping_warning(&mut player, "not configured");
+
+    *state.test_instruments_mut() = Instruments::DirectMapped(Vec::new());
+    let error = player
+      .tick(
+        &state,
+        &mut FailingMidiSink,
+        now + Duration::from_millis(250),
+      )
+      .unwrap_err();
+    assert!(error.to_string().contains("MIDI failure"));
   }
 
   #[test]

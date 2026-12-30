@@ -122,4 +122,8 @@ Implementation:
   invalid-request history. Validated with `cargo build`, `cargo +nightly fmt`,
   `cargo clippy`, and `cargo test`. Opening the list will end a slot-edit group
   when the list is introduced in step 5.
-- Steps 3–6: remaining.
+- Step 3: complete. Playback checks current audibility at note dispatch without
+  changing scheduling, tempo effects, preview, or sounding-note tracking.
+  Validated with `cargo build`, `cargo +nightly fmt`, `cargo clippy`, and
+  `cargo test`.
+- Steps 4–6: remaining.
