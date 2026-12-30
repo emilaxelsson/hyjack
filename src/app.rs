@@ -779,6 +779,7 @@ mod tests {
     let mut state = navigation_song();
     *state.test_instruments_mut() = Instruments::DirectMapped(vec![InstrumentMetadata {
       name: InstrumentName("Layered".to_owned()),
+      state: Default::default(),
       velocity_boundaries: vec![0.2, 0.4, 0.8],
     }]);
     let mut note = state.patterns()[0].get_note(0, 0).unwrap();
@@ -3307,6 +3308,7 @@ mod tests {
     let mut state = minimal_song();
     *state.test_instruments_mut() = Instruments::DirectMapped(vec![InstrumentMetadata {
       name: InstrumentName("Layered".to_owned()),
+      state: Default::default(),
       velocity_boundaries: vec![0.2, 0.4, 0.8],
     }]);
     state.editor_settings.velocity = Velocity(80);

@@ -111,3 +111,10 @@ Implementation:
      keyboard compatibility.
    - Run `cargo build`, `cargo +nightly fmt`, `cargo clippy`, and `cargo test`;
      address warnings or errors caused by the changes.
+
+## Status
+
+- Step 1: complete. Instrument states are persistent, legacy instruments default
+  to `On`, and shared indexed audibility rules are covered by tests. Validated
+  with `cargo build`, `cargo +nightly fmt`, `cargo clippy`, and `cargo test`.
+- Steps 2–6: remaining.

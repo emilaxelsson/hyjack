@@ -1380,10 +1380,12 @@ mod tests {
     state.instruments = Instruments::DirectMapped(vec![
       InstrumentMetadata {
         name: InstrumentName("Layered".to_owned()),
+        state: Default::default(),
         velocity_boundaries: vec![0.4, 0.8],
       },
       InstrumentMetadata {
         name: InstrumentName("Direct".to_owned()),
+        state: Default::default(),
         velocity_boundaries: vec![],
       },
     ]);

@@ -1741,14 +1741,17 @@ mod tests {
     state.instruments = Instruments::DirectMapped(vec![
       InstrumentMetadata {
         name: InstrumentName("Layered".to_owned()),
+        state: Default::default(),
         velocity_boundaries: vec![0.2, 0.4, 0.8],
       },
       InstrumentMetadata {
         name: InstrumentName("Continuous".to_owned()),
+        state: Default::default(),
         velocity_boundaries: vec![],
       },
       InstrumentMetadata {
         name: InstrumentName("Narrow layer".to_owned()),
+        state: Default::default(),
         velocity_boundaries: vec![0.001],
       },
     ]);
@@ -1848,6 +1851,7 @@ mod tests {
       "CustomMapped": [
         {
           "name": "Mapped",
+          "state": "Mute",
           "velocity_boundaries": [],
           "auto_stop_note": false,
           "mappings": [
@@ -1856,7 +1860,7 @@ mod tests {
             {"input_min": 30, "target_instrument": 2, "output_start": 0}
           ]
         },
-        {"name": "Empty", "velocity_boundaries": [], "auto_stop_note": false, "mappings": []}
+        {"name": "Empty", "state": "Solo", "velocity_boundaries": [], "auto_stop_note": false, "mappings": []}
       ]
     });
     state.instruments = serde_json::from_value(instruments.clone()).unwrap();
@@ -2746,6 +2750,7 @@ mod tests {
       (0..=10)
         .map(|index| InstrumentMetadata {
           name: InstrumentName(index.to_string()),
+          state: Default::default(),
           velocity_boundaries: vec![],
         })
         .collect(),
@@ -2796,10 +2801,12 @@ mod tests {
     state.instruments = Instruments::DirectMapped(vec![
       InstrumentMetadata {
         name: InstrumentName("Continuous".to_owned()),
+        state: Default::default(),
         velocity_boundaries: vec![],
       },
       InstrumentMetadata {
         name: InstrumentName("Layered".to_owned()),
+        state: Default::default(),
         velocity_boundaries: vec![0.2, 0.4, 0.8],
       },
     ]);
@@ -2874,6 +2881,7 @@ mod tests {
       (0..=10)
         .map(|index| InstrumentMetadata {
           name: InstrumentName(index.to_string()),
+          state: Default::default(),
           velocity_boundaries: vec![],
         })
         .collect(),
