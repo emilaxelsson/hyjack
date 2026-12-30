@@ -2008,6 +2008,7 @@ mod tests {
   fn playback_checks_live_solos_for_delayed_looped_and_sought_notes() {
     let mut state = minimal_song();
     *state.test_instruments_mut() = custom_instruments();
+    // Both instruments map to program 7, but audibility follows their source indices.
     state.test_patterns_mut()[0].tracks = vec![
       Track {
         notes: vec![Some(pitched_note(1, 0, None))],
@@ -2026,6 +2027,7 @@ mod tests {
       vec![vec![MIDI_PROGRAM_CHANGE, 7], vec![MIDI_NOTE_ON, 72, 64]]
     );
 
+    // Switch solos before the 50 ms delayed note and the 125 ms loop boundary.
     set_instrument_state(&mut state, 0, InstrumentState::On);
     set_instrument_state(&mut state, 1, InstrumentState::Solo);
     player
@@ -2042,6 +2044,7 @@ mod tests {
     assert_eq!(midi.0.last(), Some(&vec![MIDI_NOTE_ON, 72, 64]));
     assert_eq!(midi.0.len(), 4);
 
+    // Seeking immediately revisits the muted first note, then the delayed note.
     set_instrument_state(&mut state, 0, InstrumentState::Mute);
     player
       .restart(&state, &mut midi, now + Duration::from_millis(260))
@@ -2074,6 +2077,7 @@ mod tests {
       .unwrap();
     assert_eq!(midi.0.len(), 2);
 
+    // The suppressed note-off must not erase the previous auto-stop target.
     set_instrument_state(&mut state, 0, InstrumentState::On);
     player
       .tick(&state, &mut midi, now + Duration::from_millis(250))
@@ -2114,6 +2118,7 @@ mod tests {
     player.start(&state, &mut midi, now).unwrap();
     assert!(midi.0.is_empty());
     assert!(player.take_mapping_warning().is_none());
+    // Tempo 150 gives a 100 ms row even though its note is muted.
     assert_eq!(
       player.next_deadline(),
       Some(now + Duration::from_millis(100))
@@ -2139,6 +2144,7 @@ mod tests {
     let mut player = Player::default();
     player.start(&state, &mut midi, now).unwrap();
     set_instrument_state(&mut state, 0, InstrumentState::Mute);
+    // A 90% advance places the second-row note 12.5 ms after playback starts.
     player
       .tick(&state, &mut midi, now + Duration::from_micros(12_500))
       .unwrap();
@@ -2154,7 +2160,27 @@ mod tests {
   }
 
   #[test]
-  fn solo_suppresses_unconfigured_notes_and_audible_midi_errors_propagate() {
+  fn solo_suppresses_unconfigured_notes_until_solo_is_cleared() {
+    let mut state = minimal_song();
+    *state.test_instruments_mut() = custom_instruments();
+    state.test_patterns_mut()[0].tracks = vec![Track {
+      notes: vec![Some(pitched_note(0, 2, None))],
+    }];
+    set_instrument_state(&mut state, 0, InstrumentState::Solo);
+    let now = Instant::now();
+    let mut player = Player::default();
+    let mut midi = RecordingMidiSink(Vec::new());
+    player.start(&state, &mut midi, now).unwrap();
+    assert!(player.take_mapping_warning().is_none());
+    set_instrument_state(&mut state, 0, InstrumentState::On);
+    player
+      .tick(&state, &mut midi, now + Duration::from_millis(125))
+      .unwrap();
+    assert_mapping_warning(&mut player, "not configured");
+  }
+
+  #[test]
+  fn playback_propagates_midi_errors_after_unmuting() {
     struct FailingMidiSink;
     impl MidiSink for FailingMidiSink {
       fn send(&mut self, _: &[u8]) -> Result<()> {
@@ -2165,29 +2191,18 @@ mod tests {
     let mut state = minimal_song();
     *state.test_instruments_mut() = custom_instruments();
     state.test_patterns_mut()[0].tracks = vec![Track {
-      notes: vec![Some(pitched_note(0, 2, None))],
+      notes: vec![Some(pitched_note(0, 0, None))],
     }];
-    set_instrument_state(&mut state, 0, InstrumentState::Solo);
+    set_instrument_state(&mut state, 0, InstrumentState::Mute);
     let now = Instant::now();
     let mut player = Player::default();
     player.start(&state, &mut FailingMidiSink, now).unwrap();
-    assert!(player.take_mapping_warning().is_none());
     set_instrument_state(&mut state, 0, InstrumentState::On);
-    player
-      .tick(
-        &state,
-        &mut FailingMidiSink,
-        now + Duration::from_millis(125),
-      )
-      .unwrap();
-    assert_mapping_warning(&mut player, "not configured");
-
-    *state.test_instruments_mut() = Instruments::DirectMapped(Vec::new());
     let error = player
       .tick(
         &state,
         &mut FailingMidiSink,
-        now + Duration::from_millis(250),
+        now + Duration::from_millis(125),
       )
       .unwrap_err();
     assert!(error.to_string().contains("MIDI failure"));
