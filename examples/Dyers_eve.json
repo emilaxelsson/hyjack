@@ -772,80 +772,99 @@
       "Takataka 3"
     ],
     "focus_index": 0,
-    "end_of_song": 8
+    "end_of_song": 8,
+    "loop_region": null
   },
   "instruments": {
     "DirectMapped": [
       {
         "name": "Kick",
+        "state": "On",
         "velocity_boundaries": []
       },
       {
         "name": "Stick",
+        "state": "On",
         "velocity_boundaries": []
       },
       {
         "name": "Snare",
+        "state": "On",
         "velocity_boundaries": []
       },
       {
         "name": "Hand Clap",
+        "state": "On",
         "velocity_boundaries": []
       },
       {
         "name": "Snare Rimshot",
+        "state": "On",
         "velocity_boundaries": []
       },
       {
         "name": "Floor Tom",
+        "state": "On",
         "velocity_boundaries": []
       },
       {
         "name": "Hat Closed",
+        "state": "On",
         "velocity_boundaries": []
       },
       {
         "name": "Tom 2",
+        "state": "On",
         "velocity_boundaries": []
       },
       {
         "name": "Hat Pedal",
+        "state": "On",
         "velocity_boundaries": []
       },
       {
         "name": "Tom 1",
+        "state": "On",
         "velocity_boundaries": []
       },
       {
         "name": "Hat Open",
+        "state": "On",
         "velocity_boundaries": []
       },
       {
         "name": "Cowbell",
+        "state": "On",
         "velocity_boundaries": []
       },
       {
         "name": "Ride",
+        "state": "On",
         "velocity_boundaries": []
       },
       {
         "name": "Crash",
+        "state": "On",
         "velocity_boundaries": []
       },
       {
         "name": "Ride 2",
+        "state": "On",
         "velocity_boundaries": []
       },
       {
         "name": "Splash",
+        "state": "On",
         "velocity_boundaries": []
       },
       {
         "name": "Hat Semi-Open",
+        "state": "On",
         "velocity_boundaries": []
       },
       {
         "name": "Bell",
+        "state": "On",
         "velocity_boundaries": []
       }
     ]
