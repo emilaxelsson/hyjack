@@ -11,9 +11,9 @@ use crate::state::pattern::{
 };
 use crate::ui::common::rect_from_origin;
 use crate::ui::render::style::{
-  FOCUSED_ROW_STYLE, INACTIVE_FOCUSED_ROW_STYLE, PANEL_AREA_STYLE, PATTERN_PREVIEW_STYLE,
-  PATTERN_SELECTION_STYLE, SELECTED_FOCUSED_ROW_STYLE, SELECTED_INACTIVE_FOCUSED_ROW_STYLE,
-  SUB_TITLE_STYLE, default_block,
+  BEAT_ROW_STYLE, FOCUSED_ROW_STYLE, INACTIVE_FOCUSED_ROW_STYLE, PANEL_AREA_STYLE,
+  PATTERN_PREVIEW_STYLE, PATTERN_SELECTION_STYLE, SELECTED_FOCUSED_ROW_STYLE,
+  SELECTED_INACTIVE_FOCUSED_ROW_STYLE, SUB_TITLE_STYLE, default_block,
 };
 
 pub const TRACK_COLUMN_WIDTH: u16 = 15;
@@ -123,10 +123,20 @@ fn draw_track_background(
   current_track_area: Rect,
   focused_row_area: Rect,
   activity: TrackActivity,
+  rows_per_beat: usize,
   selection: Option<PatternSelection>,
 ) {
   let focused_row_track_area = focused_row_area.intersection(current_track_area);
   scroll_view.render_widget(Block::default().style(PANEL_AREA_STYLE), current_track_area);
+  // Selection and focus are painted afterward so they take precedence over beats.
+  if rows_per_beat > 1 {
+    for row in (0..current_track_area.height).step_by(rows_per_beat) {
+      scroll_view.render_widget(
+        Block::default().style(BEAT_ROW_STYLE),
+        Rect::new(current_track_area.x, row, current_track_area.width, 1),
+      );
+    }
+  }
   if let Some(selection) = selection {
     let rows = selection.rows();
     let selected_area = Rect {
@@ -199,6 +209,7 @@ fn draw_track(
     current_track_area,
     focused_row_area,
     activity,
+    usize::from(pattern.rows_per_beat.get()),
     selection.filter(|selection| selection.tracks().contains(&track_index)),
   );
   let editing_target = editing_target.filter(|target| target.slots.tracks().contains(&track_index));

@@ -567,7 +567,7 @@ mod tests {
     Effect, PatternPosition, Semitone, Slot, SongEffect, Track, TrackColumn, Velocity,
   };
   use crate::ui::render::style::{
-    DEFAULT_BG, INACTIVE_FOCUSED_ROW_BG, PANEL_AREA_BG, PATTERN_PREVIEW_STYLE,
+    BEAT_ROW_STYLE, DEFAULT_BG, INACTIVE_FOCUSED_ROW_BG, PANEL_AREA_BG, PATTERN_PREVIEW_STYLE,
     PATTERN_SELECTION_STYLE, SELECTED_FOCUSED_ROW_STYLE, SELECTED_INACTIVE_FOCUSED_ROW_STYLE,
   };
   use crate::utils::TwoDigits;
@@ -949,6 +949,66 @@ mod tests {
   }
 
   #[test]
+  fn beat_rows_yield_to_focused_row_in_active_and_inactive_panels() {
+    let mut state = selection_state();
+    state.clear_pattern_selection();
+    state.focus.row_index = 4;
+    for (mode, focused_bg) in [
+      (UIMode::EditPattern, FOCUSED_ROW_BG),
+      (UIMode::EditSequence, INACTIVE_FOCUSED_ROW_BG),
+    ] {
+      let mut terminal = Terminal::new(TestBackend::new(68, 16)).unwrap();
+      let mut scroll = ScrollViewState::default();
+      render_pattern(&mut terminal, &state, &mode, &mut scroll);
+      let buffer = terminal.backend().buffer();
+      // Tracks start at x=3 and are 15 cells wide with a one-cell gap.
+      // Row 1 starts at y=2; rows 1 and 9 are beats, and row 5 is focused.
+      for x in [3, 17, 19, 33, 35] {
+        assert_background(buffer, x, 2, BEAT_ROW_STYLE.bg.unwrap());
+        assert_background(buffer, x, 3, PANEL_AREA_BG);
+        assert_background(buffer, x, 6, focused_bg);
+        assert_background(buffer, x, 10, BEAT_ROW_STYLE.bg.unwrap());
+      }
+    }
+  }
+
+  #[test]
+  fn beat_rows_follow_scrolling_and_yield_to_selection() {
+    let mut state = selection_state();
+    state.clear_pattern_selection();
+    state.focus.row_index = 4;
+    state.set_pattern_selection(PatternPosition {
+      row_index: 0,
+      track_index: 0,
+    });
+    let mut terminal = Terminal::new(TestBackend::new(38, 12)).unwrap();
+    let mut scroll = ScrollViewState::with_offset(Position::new(16, 3));
+    render_pattern(&mut terminal, &state, &UIMode::EditPattern, &mut scroll);
+    let buffer = terminal.backend().buffer();
+    assert_eq!(scroll.offset(), Position::new(16, 3));
+    // The scrolled view starts at track 2 and row 4. Row 5 is focused and
+    // selected in track 2, but only focused in track 3; row 9 is a beat.
+    assert_background(buffer, 3, 3, SELECTED_FOCUSED_ROW_STYLE.bg.unwrap());
+    assert_background(buffer, 19, 3, FOCUSED_ROW_BG);
+    assert_background(buffer, 3, 7, BEAT_ROW_STYLE.bg.unwrap());
+  }
+
+  #[test]
+  fn one_row_per_beat_does_not_highlight_rows() {
+    let mut state = selection_state();
+    state.clear_pattern_selection();
+    state.test_patterns_mut()[0].rows_per_beat = NonZero::new(1).unwrap();
+    let mut terminal = Terminal::new(TestBackend::new(68, 12)).unwrap();
+    let mut scroll = ScrollViewState::default();
+    render_pattern(&mut terminal, &state, &UIMode::EditPattern, &mut scroll);
+    let buffer = terminal.backend().buffer();
+    for y in [2, 3, 4, 6, 7, 8] {
+      assert_background(buffer, 3, y, PANEL_AREA_BG);
+    }
+    assert_background(buffer, 3, 5, FOCUSED_ROW_BG);
+  }
+
+  #[test]
   fn selection_highlights_whole_tracks_and_inclusive_rows() {
     let state = selection_state();
     let mut terminal = Terminal::new(TestBackend::new(68, 12)).unwrap();
@@ -963,7 +1023,7 @@ mod tests {
     assert_eq!(buffer[(3, 2)].symbol(), "C");
     assert_background(buffer, 3, 2, PATTERN_SELECTION_STYLE.bg.unwrap());
     assert_eq!(buffer[(35, 3)].bg, PANEL_AREA_BG);
-    assert_eq!(buffer[(3, 6)].bg, PANEL_AREA_BG);
+    assert_eq!(buffer[(3, 6)].bg, BEAT_ROW_STYLE.bg.unwrap());
     assert_ne!(buffer[(18, 3)].bg, PATTERN_SELECTION_STYLE.bg.unwrap());
     assert!(!buffer[(35, 3)].modifier.contains(Modifier::UNDERLINED));
     assert!(!buffer[(18, 3)].modifier.contains(Modifier::UNDERLINED));

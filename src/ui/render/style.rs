@@ -22,6 +22,7 @@ pub const ERROR_BANNER_STYLE: Style = Style::new()
   .add_modifier(Modifier::ITALIC);
 pub const PANEL_AREA_BG: Color = Color::Rgb(32, 36, 36);
 pub const PANEL_AREA_STYLE: Style = Style::new().bg(PANEL_AREA_BG).fg(DEFAULT_FG);
+pub const BEAT_ROW_STYLE: Style = Style::new().bg(Color::Rgb(48, 52, 52));
 pub const ROW_NUMBER_STYLE: Style = Style::new().bg(DEFAULT_BG).fg(Color::Rgb(170, 170, 170));
 pub const PATTERN_PREVIEW_STYLE: Style = Style::new()
   .bg(Color::Rgb(25, 25, 25))
