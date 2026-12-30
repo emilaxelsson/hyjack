@@ -3647,6 +3647,22 @@ mod tests {
         .unwrap()
         .0
     }
+
+    fn dispatch_pattern(&mut self, key: KeyEvent) -> HandleEventResult {
+      self.dispatch(&UIMode::EditPattern, key).unwrap().0
+    }
+
+    fn assert_empty_history_banner(&mut self, mode: &UIMode, key: KeyEvent, message: &str) {
+      let undo = self.state.undo_history().to_vec();
+      let redo = self.state.redo_history().to_vec();
+      let (result, show) = self.dispatch(mode, key).unwrap();
+      assert!(result.handled && !show);
+      let banner = result.banner.expect("empty history must show a banner");
+      assert_eq!(banner.text, message);
+      assert_eq!(banner.style, INFO_BANNER_STYLE);
+      assert_eq!(self.state.undo_history(), undo);
+      assert_eq!(self.state.redo_history(), redo);
+    }
   }
 
   #[test]
@@ -3827,24 +3843,6 @@ mod tests {
         let buffer = terminal.backend().buffer();
         assert_eq!(buffer[(39, 7)].symbol(), " ");
       }
-    }
-  }
-
-  impl HistoryHarness {
-    fn dispatch_pattern(&mut self, key: KeyEvent) -> HandleEventResult {
-      self.dispatch(&UIMode::EditPattern, key).unwrap().0
-    }
-
-    fn assert_empty_history_banner(&mut self, mode: &UIMode, key: KeyEvent, message: &str) {
-      let undo = self.state.undo_history().to_vec();
-      let redo = self.state.redo_history().to_vec();
-      let (result, show) = self.dispatch(mode, key).unwrap();
-      assert!(result.handled && !show);
-      let banner = result.banner.expect("empty history must show a banner");
-      assert_eq!(banner.text, message);
-      assert_eq!(banner.style, INFO_BANNER_STYLE);
-      assert_eq!(self.state.undo_history(), undo);
-      assert_eq!(self.state.redo_history(), redo);
     }
   }
 
@@ -5096,6 +5094,7 @@ fn handle_event_with_instruments(
     return handle_event(mode, event, state, context);
   }
   if let Event::Key(key) = event {
+    // Legacy terminals report Ctrl+M as Enter; only the distinct key opens the list.
     if key.code == KeyCode::Char('m') && key.modifiers == KeyModifiers::CONTROL {
       if !instruments.visible {
         instruments.open(state);
@@ -5106,6 +5105,7 @@ fn handle_event_with_instruments(
       });
     }
     if instruments.visible {
+      // Reuse global handling, including the existing playback history restriction.
       let global = matches!(
         (key.code, key.modifiers),
         (KeyCode::Char(' '), KeyModifiers::NONE)
@@ -5601,6 +5601,7 @@ pub fn run_app(
       viewports.sequence_height = sequence_height;
       viewports.pattern_size = pattern_size;
       if instrument_list.visible {
+        // Keep editor viewports current for playback and restore dialogs above the list.
         instrument_list.draw(frame, &state);
         let cursor = dialog.as_ref().and_then(|dialog| dialog.draw(frame));
         if let Some(banner) = &banner {

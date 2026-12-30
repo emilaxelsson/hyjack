@@ -21,6 +21,107 @@ impl InstrumentList {
     state.end_slot_edit_group();
     self.visible = true;
   }
+
+  fn last_index(state: &AppState) -> Option<usize> {
+    state
+      .instruments()
+      .max_index()
+      .map(|index| usize::from(index.0))
+  }
+
+  pub fn handle_key(&mut self, key: KeyEvent, state: &mut AppState) -> Result<()> {
+    if key.modifiers != KeyModifiers::NONE {
+      return Ok(());
+    }
+    let last = Self::last_index(state);
+    match key.code {
+      KeyCode::Esc => self.visible = false,
+      KeyCode::Up => self.selected = self.selected.saturating_sub(1),
+      KeyCode::Down => {
+        if let Some(last) = last {
+          self.selected = self.selected.saturating_add(1).min(last);
+        }
+      }
+      KeyCode::Home => self.selected = 0,
+      KeyCode::End => self.selected = last.unwrap_or(0),
+      KeyCode::Char('m' | 's') if last.is_some_and(|last| self.selected <= last) => {
+        let edit = if key.code == KeyCode::Char('m') {
+          InstrumentStateEdit::ToggleMute
+        } else {
+          InstrumentStateEdit::ToggleSolo
+        };
+        state.execute(Command::EditInstrumentState {
+          index: InstrumentIndex(self.selected as u8),
+          edit,
+        })?;
+      }
+      _ => {}
+    }
+    Ok(())
+  }
+
+  pub fn draw(&mut self, frame: &mut Frame, state: &AppState) {
+    let area = frame.area();
+    frame.render_widget(Clear, area);
+    frame.render_widget(default_block(), area);
+    if area.height == 0 || area.width == 0 {
+      return;
+    }
+    frame.render_widget(
+      Paragraph::new("Instruments  |  m: mute  s: solo  Esc: close").style(TITLE_STYLE),
+      Rect::new(area.x, area.y, area.width, 1),
+    );
+    let height = usize::from(area.height.saturating_sub(1));
+    let Some(last) = Self::last_index(state) else {
+      if height > 0 {
+        frame.render_widget(
+          Paragraph::new("No instruments"),
+          Rect::new(area.x, area.y + 1, area.width, 1),
+        );
+      }
+      self.selected = 0;
+      self.offset = 0;
+      return;
+    };
+    self.selected = self.selected.min(last);
+    if height == 0 {
+      return;
+    }
+    self.offset = self.offset.min(self.selected);
+    if self.selected - self.offset >= height {
+      self.offset = self.selected + 1 - height;
+    }
+    for (row, index) in (self.offset..=last).take(height).enumerate() {
+      let index = InstrumentIndex(index as u8);
+      let instrument = state
+        .instruments()
+        .get(index)
+        .expect("configured instrument");
+      let status = match instrument.state {
+        InstrumentState::On if !state.instruments().is_audible(index) => "On (inaudible)",
+        InstrumentState::On => "On",
+        InstrumentState::Mute => "Mute",
+        InstrumentState::Solo => "Solo",
+      };
+      let selected = usize::from(index.0) == self.selected;
+      let line = format!(
+        "{} {:02} [{status}] {}",
+        if selected { ">" } else { " " },
+        index.0,
+        instrument.name.0
+      );
+      let paragraph = Paragraph::new(line);
+      let paragraph = if selected {
+        paragraph.style(FOCUSED_ROW_STYLE)
+      } else {
+        paragraph
+      };
+      frame.render_widget(
+        paragraph,
+        Rect::new(area.x, area.y + 1 + row as u16, area.width, 1),
+      );
+    }
+  }
 }
 
 #[cfg(test)]
@@ -87,109 +188,6 @@ mod tests {
       if width == 20 {
         assert!(row(&terminal, 1).contains("No instruments"));
       }
-    }
-  }
-}
-
-impl InstrumentList {
-  pub fn handle_key(&mut self, key: KeyEvent, state: &mut AppState) -> Result<()> {
-    if key.modifiers != KeyModifiers::NONE {
-      return Ok(());
-    }
-    let last = state
-      .instruments()
-      .max_index()
-      .map(|index| usize::from(index.0));
-    match key.code {
-      KeyCode::Esc => self.visible = false,
-      KeyCode::Up => self.selected = self.selected.saturating_sub(1),
-      KeyCode::Down => {
-        if let Some(last) = last {
-          self.selected = self.selected.saturating_add(1).min(last);
-        }
-      }
-      KeyCode::Home => self.selected = 0,
-      KeyCode::End => self.selected = last.unwrap_or(0),
-      KeyCode::Char('m' | 's') if last.is_some_and(|last| self.selected <= last) => {
-        let edit = if key.code == KeyCode::Char('m') {
-          InstrumentStateEdit::ToggleMute
-        } else {
-          InstrumentStateEdit::ToggleSolo
-        };
-        state.execute(Command::EditInstrumentState {
-          index: InstrumentIndex(self.selected as u8),
-          edit,
-        })?;
-      }
-      _ => {}
-    }
-    Ok(())
-  }
-
-  pub fn draw(&mut self, frame: &mut Frame, state: &AppState) {
-    let area = frame.area();
-    frame.render_widget(Clear, area);
-    frame.render_widget(default_block(), area);
-    if area.height == 0 || area.width == 0 {
-      return;
-    }
-    frame.render_widget(
-      Paragraph::new("Instruments  |  m: mute  s: solo  Esc: close").style(TITLE_STYLE),
-      Rect::new(area.x, area.y, area.width, 1),
-    );
-    let height = usize::from(area.height.saturating_sub(1));
-    let Some(last) = state
-      .instruments()
-      .max_index()
-      .map(|index| usize::from(index.0))
-    else {
-      if height > 0 {
-        frame.render_widget(
-          Paragraph::new("No instruments"),
-          Rect::new(area.x, area.y + 1, area.width, 1),
-        );
-      }
-      self.selected = 0;
-      self.offset = 0;
-      return;
-    };
-    self.selected = self.selected.min(last);
-    if height == 0 {
-      return;
-    }
-    self.offset = self.offset.min(self.selected);
-    if self.selected - self.offset >= height {
-      self.offset = self.selected + 1 - height;
-    }
-    for (row, index) in (self.offset..=last).take(height).enumerate() {
-      let index = InstrumentIndex(index as u8);
-      let instrument = state
-        .instruments()
-        .get(index)
-        .expect("configured instrument");
-      let status = match instrument.state {
-        InstrumentState::On if !state.instruments().is_audible(index) => "On (inaudible)",
-        InstrumentState::On => "On",
-        InstrumentState::Mute => "Mute",
-        InstrumentState::Solo => "Solo",
-      };
-      let selected = usize::from(index.0) == self.selected;
-      let line = format!(
-        "{} {:02} [{status}] {}",
-        if selected { ">" } else { " " },
-        index.0,
-        instrument.name.0
-      );
-      let paragraph = Paragraph::new(line);
-      let paragraph = if selected {
-        paragraph.style(FOCUSED_ROW_STYLE)
-      } else {
-        paragraph
-      };
-      frame.render_widget(
-        paragraph,
-        Rect::new(area.x, area.y + 1 + row as u16, area.width, 1),
-      );
     }
   }
 }
