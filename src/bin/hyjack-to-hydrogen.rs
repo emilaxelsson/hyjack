@@ -869,6 +869,38 @@ mod tests {
     assert!(error.contains(expected), "{error}");
   }
 
+  #[derive(Default)]
+  struct RecordingMidi(Vec<Vec<u8>>);
+
+  impl MidiSink for RecordingMidi {
+    fn send(&mut self, message: &[u8]) -> Result<()> {
+      self.0.push(message.to_vec());
+      Ok(())
+    }
+  }
+
+  fn played_template_ids(state: &AppState) -> Vec<&'static str> {
+    let mut midi = RecordingMidi::default();
+    Player::default()
+      .start(state, &mut midi, Instant::now())
+      .unwrap();
+    let mut program = None;
+    let mut played = Vec::new();
+    for message in midi.0 {
+      match message[0] {
+        MIDI_PROGRAM_CHANGE => program = Some(message[1]),
+        // The template maps program indices 0 and 1 to Hydrogen IDs 42 and 7.
+        MIDI_NOTE_ON => played.push(match program.unwrap() {
+          0 => "42",
+          1 => "7",
+          other => panic!("unexpected MIDI program {other}"),
+        }),
+        _ => {}
+      }
+    }
+    played
+  }
+
   #[test]
   fn export_filters_direct_instruments_but_retains_tempo_and_template() {
     let mut song = song();
@@ -935,15 +967,6 @@ mod tests {
 
   #[test]
   fn export_and_playback_agree_for_mute_and_multiple_solos() {
-    #[derive(Default)]
-    struct RecordingMidi(Vec<Vec<u8>>);
-    impl MidiSink for RecordingMidi {
-      fn send(&mut self, message: &[u8]) -> Result<()> {
-        self.0.push(message.to_vec());
-        Ok(())
-      }
-    }
-
     for (first, second, expected) in [
       ("On", "On", vec!["42", "7"]),
       ("Solo", "Solo", vec!["42", "7"]),
@@ -977,25 +1000,7 @@ mod tests {
         .map(|(instrument, _)| instrument)
         .collect();
       assert_eq!(exported, expected, "{first}, {second}");
-
-      let mut midi = RecordingMidi::default();
-      Player::default()
-        .start(&state, &mut midi, Instant::now())
-        .unwrap();
-      let mut program = None;
-      let mut played = Vec::new();
-      for message in midi.0 {
-        match message[0] {
-          MIDI_PROGRAM_CHANGE => program = Some(message[1]),
-          MIDI_NOTE_ON => played.push(match program.unwrap() {
-            0 => "42",
-            1 => "7",
-            other => panic!("unexpected MIDI program {other}"),
-          }),
-          _ => {}
-        }
-      }
-      assert_eq!(played, expected, "{first}, {second}");
+      assert_eq!(played_template_ids(&state), expected, "{first}, {second}");
     }
   }
 
