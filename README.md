@@ -214,7 +214,7 @@ Editing:
   * `Ctrl+c` / `Ctrl+x` – Copy / cut the selection, or the whole slot under the cursor if nothing is selected.
   * `Ctrl+v` – Paste at the cursor, replacing destination slots, including with empty slots.
   * `Ctrl+Shift+v` – Mix-paste at the cursor, leaving destinations unchanged for empty source slots.
-  * `Delete` – Remove selected notes, or remove only the effect if the effect column is focused. See [the deletion rules](./operation.md#deletion-in-the-pattern-panel) for details.
+  * `Delete` – Remove selected notes, or remove only the effect if the effect column is focused. See [the deletion rules](./doc/operation.md#deletion-in-the-pattern-panel) for details.
   * `Ctrl+Delete` – Clear the selected slots including all effects.
   * `Enter` – Edit the focused column in the selected slots (or focused slot). Enters a mode with the following controls:
       - `Up`/`Down` – Increase/decrease each applicable value.
@@ -225,8 +225,8 @@ Editing:
 
 For details, see:
 
-  * [Copy, cut and paste](./operation.md#copy-cut-and-paste-in-the-pattern-panel)
-  * [Element-editing](./operation.md#element-editing-in-the-pattern-panel)
+  * [Copy, cut and paste](./doc/operation.md#copy-cut-and-paste-in-the-pattern-panel)
+  * [Element-editing](./doc/operation.md#element-editing-in-the-pattern-panel)
 
 Navigation:
 
@@ -285,7 +285,7 @@ Moving focus to the sequence panel clears the loop region.
 
 The copy/paste functionality in Hyjack (see [Pattern panel editing](#pattern-panel)) uses the system clipboard. It can be used to copy/paste content between different Hyjack instances (of matching version) as well.
 
-See the [copy, cut and paste rules](./operation.md#copy-cut-and-paste-in-the-pattern-panel) for details.
+See the [copy, cut and paste rules](./doc/operation.md#copy-cut-and-paste-in-the-pattern-panel) for details.
 
 
 
@@ -488,4 +488,4 @@ About the conversion:
   * Notes advanced before the start of the song are placed at the start, as in Hyjack playback.
   * Notes due at or beyond the end are placed at the last tick.
   * Velocity-zero notes become Hydrogen note-off events.
-  * Custom instruments with `auto_stop_note` enabled have additional requirements for their Hydrogen targets. See [auto-stop in Hydrogen export](./operation.md#auto-stop-in-hydrogen-export).
+  * Custom instruments with `auto_stop_note` enabled have additional requirements for their Hydrogen targets. See [auto-stop in Hydrogen export](./doc/operation.md#auto-stop-in-hydrogen-export).
