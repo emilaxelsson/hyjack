@@ -2,6 +2,8 @@
 
 ![](./images/screenshot.png)
 
+([More screenshots](./doc/screenshots.md))
+
 Hyjack is a program for creating and playing music. It runs in the terminal and is operated entirely using the keyboard.
 
 The UI is inspired by traditional [music trackers](https://en.wikipedia.org/wiki/Music_tracker), although it is not really a tracker under the surface. Playback relies on an external software synthesizer controlled via MIDI.
