@@ -920,14 +920,14 @@ mod tests {
     let mut scroll = ScrollViewState::with_offset(Position::new(16, 0));
     render_pattern(&mut terminal, &state, &UIMode::EditPattern, &mut scroll);
     let buffer = terminal.backend().buffer();
-    assert_eq!(scroll.offset().x, 11);
-    assert_eq!(buffer[(8, 2)].symbol(), "C");
-    assert_eq!(buffer[(8, 2)].fg, PATTERN_PREVIEW_STYLE.fg.unwrap());
-    assert_eq!(buffer[(8, 6)].symbol(), " ");
-    assert_eq!(buffer[(8, 7)].symbol(), "F");
-    assert_eq!(buffer[(8, 9)].symbol(), " ");
-    assert_eq!(buffer[(8, 10)].symbol(), "G");
-    assert_ne!(buffer[(8, 12)].fg, PATTERN_PREVIEW_STYLE.fg.unwrap());
+    assert_eq!(scroll.offset().x, 9);
+    assert_eq!(buffer[(9, 2)].symbol(), "C");
+    assert_eq!(buffer[(9, 2)].fg, PATTERN_PREVIEW_STYLE.fg.unwrap());
+    assert_eq!(buffer[(9, 6)].symbol(), " ");
+    assert_eq!(buffer[(9, 7)].symbol(), "F");
+    assert_eq!(buffer[(9, 9)].symbol(), " ");
+    assert_eq!(buffer[(9, 10)].symbol(), "G");
+    assert_ne!(buffer[(9, 12)].fg, PATTERN_PREVIEW_STYLE.fg.unwrap());
   }
 
   #[test]
@@ -963,9 +963,9 @@ mod tests {
       let mut scroll = ScrollViewState::default();
       render_pattern(&mut terminal, &state, &mode, &mut scroll);
       let buffer = terminal.backend().buffer();
-      // Tracks start at x=3 and are 15 cells wide with a one-cell gap.
+      // Tracks start at x=3 and are 14 cells wide with a one-cell gap.
       // Row 1 starts at y=2; rows 1 and 9 are beats, and row 5 is focused.
-      for x in [3, 17, 19, 33, 35] {
+      for x in [3, 16, 18, 31, 33] {
         assert_background(buffer, x, 2, BEAT_ROW_STYLE.bg.unwrap());
         assert_background(buffer, x, 3, PANEL_AREA_BG);
         assert_background(buffer, x, 6, focused_bg);
@@ -1018,17 +1018,17 @@ mod tests {
     render_pattern(&mut terminal, &state, &UIMode::EditPattern, &mut scroll);
 
     let buffer = terminal.backend().buffer();
-    // The title and track names occupy two rows; tracks are 15 cells plus a spacer.
-    for x in [0, 3, 4, 8, 12, 14, 16, 20, 24, 28, 30] {
+    // The title and track names occupy two rows; tracks are 14 cells plus a spacer.
+    for x in [0, 3, 4, 8, 11, 13, 15, 19, 23, 26, 28] {
       assert_background(buffer, x + 3, 3, PATTERN_SELECTION_STYLE.bg.unwrap());
     }
     assert_eq!(buffer[(3, 2)].symbol(), "C");
     assert_background(buffer, 3, 2, PATTERN_SELECTION_STYLE.bg.unwrap());
-    assert_eq!(buffer[(35, 3)].bg, PANEL_AREA_BG);
+    assert_eq!(buffer[(33, 3)].bg, PANEL_AREA_BG);
     assert_eq!(buffer[(3, 6)].bg, BEAT_ROW_STYLE.bg.unwrap());
-    assert_ne!(buffer[(18, 3)].bg, PATTERN_SELECTION_STYLE.bg.unwrap());
-    assert!(!buffer[(35, 3)].modifier.contains(Modifier::UNDERLINED));
-    assert!(!buffer[(18, 3)].modifier.contains(Modifier::UNDERLINED));
+    assert_ne!(buffer[(17, 3)].bg, PATTERN_SELECTION_STYLE.bg.unwrap());
+    assert!(!buffer[(33, 3)].modifier.contains(Modifier::UNDERLINED));
+    assert!(!buffer[(17, 3)].modifier.contains(Modifier::UNDERLINED));
     assert!(!buffer[(3, 6)].modifier.contains(Modifier::UNDERLINED));
     assert!(!buffer[(3, 1)].modifier.contains(Modifier::UNDERLINED));
   }
@@ -1059,11 +1059,11 @@ mod tests {
       render_pattern(&mut terminal, &state, &mode, &mut scroll);
       let backend = terminal.backend();
       let buffer = backend.buffer();
-      for x in [0, 3, 4, 8, 12, 14, 16, 20, 24, 28, 30] {
+      for x in [0, 3, 4, 8, 11, 13, 15, 19, 23, 26, 28] {
         assert_eq!(buffer[(x + 3, 5)].bg, selected_focus_bg);
         assert_eq!(
           buffer[(x + 3, 5)].modifier.contains(Modifier::UNDERLINED),
-          mode == UIMode::EditPatternElement && (x == 8 || x == 24)
+          mode == UIMode::EditPatternElement && (x == 8 || x == 23)
         );
       }
       assert_eq!(
@@ -1076,7 +1076,7 @@ mod tests {
       );
       assert_eq!(backend.cursor_visible(), active);
       if active {
-        assert_eq!(backend.cursor_position(), Position::new(27, 5));
+        assert_eq!(backend.cursor_position(), Position::new(26, 5));
       }
     }
   }
@@ -1117,7 +1117,7 @@ mod tests {
     assert_eq!(scroll.offset(), Position::new(16, 2));
     let backend = terminal.backend();
     let buffer = backend.buffer();
-    for x in [0, 14, 16, 30] {
+    for x in [0, 12, 15, 27] {
       assert_background(buffer, x + 3, 5, PATTERN_SELECTION_STYLE.bg.unwrap());
       assert_background(buffer, x + 3, 4, SELECTED_FOCUSED_ROW_STYLE.bg.unwrap());
       assert_background(buffer, x + 3, 6, PATTERN_SELECTION_STYLE.bg.unwrap());
@@ -1125,7 +1125,7 @@ mod tests {
     }
     assert!(!buffer[(18, 5)].modifier.contains(Modifier::UNDERLINED));
     assert!(backend.cursor_visible());
-    assert_eq!(backend.cursor_position(), Position::new(31, 4));
+    assert_eq!(backend.cursor_position(), Position::new(28, 4));
   }
 
   #[test]
@@ -1134,7 +1134,7 @@ mod tests {
       (TrackColumn::Note, 0, 3),
       (TrackColumn::Instrument, 4, 2),
       (TrackColumn::Velocity, 8, 2),
-      (TrackColumn::Effect, 12, 3),
+      (TrackColumn::Effect, 11, 3),
     ] {
       let mut state = selection_state();
       fill_tracks_with_notes_and_effects(&mut state);
@@ -1151,8 +1151,8 @@ mod tests {
       let backend = terminal.backend();
       let buffer = backend.buffer();
       for y in 2..=5 {
-        for x in 0..31 {
-          let within_column = x % 16 >= offset && x % 16 < offset + width && x != 15;
+        for x in 0..30 {
+          let within_column = x % 15 >= offset && x % 15 < offset + width && x % 15 != 14;
           assert_eq!(
             buffer[(x + 3, y)].modifier.contains(Modifier::UNDERLINED),
             within_column,
@@ -1165,7 +1165,7 @@ mod tests {
         PATTERN_SELECTION_STYLE.bg.unwrap()
       );
       assert!(backend.cursor_visible());
-      assert_eq!(backend.cursor_position(), Position::new(19 + offset, 5));
+      assert_eq!(backend.cursor_position(), Position::new(18 + offset, 5));
     }
   }
 
@@ -1191,14 +1191,14 @@ mod tests {
     let backend = terminal.backend();
     let buffer = backend.buffer();
     for y in 4..=6 {
-      for x in [12, 13, 14, 28, 29, 30] {
+      for x in [10, 11, 12, 25, 26, 27] {
         assert!(buffer[(x + 3, y)].modifier.contains(Modifier::UNDERLINED));
       }
-      assert!(!buffer[(14, y)].modifier.contains(Modifier::UNDERLINED));
+      assert!(!buffer[(12, y)].modifier.contains(Modifier::UNDERLINED));
     }
     assert!(!buffer[(15, 3)].modifier.contains(Modifier::UNDERLINED));
     assert_eq!(buffer[(15, 5)].bg, PATTERN_SELECTION_STYLE.bg.unwrap());
-    assert_eq!(backend.cursor_position(), Position::new(31, 4));
+    assert_eq!(backend.cursor_position(), Position::new(28, 4));
   }
 
   #[test]
@@ -1294,7 +1294,7 @@ mod tests {
       ),
       (
         TrackColumn::Effect,
-        12,
+        11,
         3,
         [[false, true, true, false], [true, true, false, false]],
       ),
@@ -1313,7 +1313,7 @@ mod tests {
         for (row, &underlined) in rows.iter().enumerate() {
           for x in offset..offset + width {
             assert_eq!(
-              buffer[(track as u16 * 16 + x + 3, row as u16 + 2)]
+              buffer[(track as u16 * 15 + x + 3, row as u16 + 2)]
                 .modifier
                 .contains(Modifier::UNDERLINED),
               underlined,
@@ -1344,6 +1344,6 @@ mod tests {
         .contains(Modifier::UNDERLINED)
     );
     assert!(backend.cursor_visible());
-    assert_eq!(backend.cursor_position(), Position::new(27, 5));
+    assert_eq!(backend.cursor_position(), Position::new(26, 5));
   }
 }

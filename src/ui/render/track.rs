@@ -16,7 +16,7 @@ use crate::ui::render::style::{
   SELECTED_INACTIVE_FOCUSED_ROW_STYLE, SUB_TITLE_STYLE, default_block,
 };
 
-pub const TRACK_COLUMN_WIDTH: u16 = 15;
+pub const TRACK_COLUMN_WIDTH: u16 = 14;
 
 /// Map velocity to a bright, cool-to-warm gradient for dark backgrounds.
 ///
@@ -71,9 +71,9 @@ fn note_cell_text(slot: &Option<Slot>) -> String {
       ),
       None => "··· ··  ··".to_owned(),
     };
-    format!("{note}  {effect}")
+    format!("{note} {effect}")
   } else {
-    "··· ··  ··  ···".to_string()
+    "··· ··  ·· ···".to_string()
   }
 }
 
@@ -83,7 +83,7 @@ pub fn track_column_offset(column: &TrackColumn) -> usize {
     TrackColumn::Note => 0,
     TrackColumn::Instrument => 4,
     TrackColumn::Velocity => 8,
-    TrackColumn::Effect => 12,
+    TrackColumn::Effect => 11,
   }
 }
 
@@ -388,18 +388,18 @@ mod tests {
         note.effect = Some(constructor(TwoDigits::new(value).unwrap()));
         assert_eq!(
           note_cell_text(&Some(Slot::Note(note.clone()))),
-          format!("C-3 00 v50  {prefix}{value:02}")
+          format!("C-3 00 v50 {prefix}{value:02}")
         );
       }
     }
     note.effect = None;
-    assert_eq!(note_cell_text(&Some(Slot::Note(note))), "C-3 00 v50  ···");
-    assert_eq!(note_cell_text(&None), "··· ··  ··  ···");
+    assert_eq!(note_cell_text(&Some(Slot::Note(note))), "C-3 00 v50 ···");
+    assert_eq!(note_cell_text(&None), "··· ··  ·· ···");
     for (constructor, prefix) in constructors {
       let slot = Slot::OnlyEffect(constructor(TwoDigits::new(35).unwrap()));
       assert_eq!(
         note_cell_text(&Some(slot)),
-        format!("··· ··  ··  {prefix}35")
+        format!("··· ··  ·· {prefix}35")
       );
     }
   }
